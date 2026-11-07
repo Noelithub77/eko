@@ -3,7 +3,7 @@
 ## Requirements
 
 - Rust and Cargo
-- Node.js and npm
+- Node.js and pnpm
 - Android Studio
 - Android SDK
 - Android NDK
@@ -12,7 +12,7 @@
 ## Install Dependencies
 
 ```powershell
-npm install
+pnpm install
 ```
 
 ## Start Desktop Web Preview
@@ -20,13 +20,13 @@ npm install
 Runs only the desktop UI through Vite. Native audio, signaling, and Tauri commands need the Tauri app.
 
 ```powershell
-npm run dev:web:desktop
+pnpm run dev:web:desktop
 ```
 
 ## Start Desktop Tauri Dev App
 
 ```powershell
-npm run dev:desktop
+pnpm run dev:desktop
 ```
 
 Desktop dev uses a separate Cargo target folder:
@@ -42,7 +42,7 @@ The desktop dev script also clears stale desktop Vite/Tauri processes and port o
 Starts normal Tauri Android dev mode and opens Android Studio. Pick the device and build variant in Android Studio, then click Run there.
 
 ```powershell
-npm run dev:android
+pnpm run dev:android
 ```
 
 Wait until the terminal prints:
@@ -57,7 +57,7 @@ This runs:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-android-dev.ps1
-npm run tauri -- android dev --open --host <127.0.0.1 when USB is connected, otherwise your LAN IP>
+pnpm tauri android dev --open --host <127.0.0.1 when USB is connected, otherwise your LAN IP>
 ```
 
 Android dev uses a separate Cargo target folder so it does not wait on the desktop Rust build lock:
@@ -82,7 +82,7 @@ The Android dev script also removes the previously installed dev APK on connecte
 Raw Tauri Android CLI dev, without Android Studio:
 
 ```powershell
-npm run dev:android:direct
+pnpm run dev:android:direct
 ```
 
 ## Start Mobile Web Preview
@@ -90,13 +90,13 @@ npm run dev:android:direct
 Runs only the Android/mobile UI through Vite.
 
 ```powershell
-npm run dev:web:mobile
+pnpm run dev:web:mobile
 ```
 
 ## Build Desktop UI
 
 ```powershell
-npm run build:desktop
+pnpm run build:desktop
 ```
 
 Output:
@@ -110,7 +110,7 @@ dist/desktop/
 Builds the Windows desktop app and installer bundles.
 
 ```powershell
-npm run tauri -- build --debug
+pnpm tauri build --debug
 ```
 
 Outputs:
@@ -130,7 +130,7 @@ macOS uses the explicit `aarch64-apple-darwin` target on `macos-latest`. It need
 ## Build Mobile UI
 
 ```powershell
-npm run build:mobile
+pnpm run build:mobile
 ```
 
 Output:
@@ -147,7 +147,7 @@ Cargo cache, see [Android build verification](../docs/android-builds.md).
 Build x86_64 debug APK for emulator:
 
 ```powershell
-npm run tauri -- android build --debug --apk --target x86_64
+pnpm tauri android build --debug --apk --target x86_64
 ```
 
 Output:
@@ -181,7 +181,7 @@ cargo check --target x86_64-linux-android
 Core session tests:
 
 ```powershell
-npm run test:core
+pnpm run test:core
 ```
 
 ## Normal Manual Test Flow

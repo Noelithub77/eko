@@ -29,10 +29,10 @@
     "build:production:desktop": "tauri build",
     "build:production:android": "tauri android build --apk --target aarch64",
     "release:sync-version": "node scripts/sync-version.mjs",
-    "build": "npm run build:desktop && npm run build:web:client",
+    "build": "pnpm run build:desktop && pnpm run build:web:client",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test": "npm run test:types && npm run test:core",
+    "test": "pnpm run test:types && pnpm run test:core",
     "test:release": "node --test tests/release-manifest.test.mjs",
     "test:types": "tsc --noEmit",
     "test:core": "tsx tests/core/session.test.ts",
@@ -115,5 +115,6 @@
     "vitest": "4.1.0",
     "wrangler": "4.107.0",
     "@types/node": "^26.6.5"
-  }
+  },
+  "packageManager": "pnpm@12.16.1"
 }

@@ -39,7 +39,6 @@ permissions:
 
 env:
   CARGO_BUILD_JOBS: 2
-  PNPM_VERSION: 11.5.0
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
   ANDROID_PLATFORM_PACKAGE: platforms;android-36
   ANDROID_BUILD_TOOLS_PACKAGE: build-tools;36.0.0
@@ -64,7 +63,6 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: ${{ env.PNPM_VERSION }}
           run_install: false
 
       - name: Setup Node
@@ -152,7 +150,6 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: ${{ env.PNPM_VERSION }}
           run_install: false
 
       - name: Setup Node
@@ -220,7 +217,6 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: ${{ env.PNPM_VERSION }}
           run_install: false
 
       - name: Install Linux packages
@@ -275,7 +271,6 @@ jobs:
           ref: ${{ needs.prepare.outputs.release_sha }}
       - uses: pnpm/action-setup@v4
         with:
-          version: ${{ env.PNPM_VERSION }}
           run_install: false
       - uses: actions/setup-node@v4
         with:
@@ -322,7 +317,6 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: ${{ env.PNPM_VERSION }}
           run_install: false
 
       - name: Setup Node
