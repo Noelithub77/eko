@@ -8,7 +8,7 @@ use libpulse_binding::stream::Direction;
 use libpulse_simple_binding::Simple;
 use tokio::sync::mpsc;
 
-use super::frame::{AudioFrame, SAMPLES_PER_PACKET, SAMPLE_RATE};
+use super::frame::{AudioFrame, CAPTURE_QUEUE_FRAMES, SAMPLES_PER_PACKET, SAMPLE_RATE};
 
 pub fn start_system_audio_source(
     sender: mpsc::Sender<AudioFrame>,
@@ -76,7 +76,7 @@ fn capture_thread_loop(sender: mpsc::Sender<AudioFrame>) {
 fn capture_buffer_attr() -> BufferAttr {
     let packet_bytes = (SAMPLES_PER_PACKET * std::mem::size_of::<i16>()) as u32;
     // The server default can retain seconds of monitor audio.
-    BufferAttr { maxlength: packet_bytes * 3, fragsize: packet_bytes, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX }
+    BufferAttr { maxlength: packet_bytes * CAPTURE_QUEUE_FRAMES as u32, fragsize: packet_bytes, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX }
 }
 
 fn capture_loop(simple: &Simple, sender: &mpsc::Sender<AudioFrame>) -> Result<(), String> {
@@ -90,7 +90,7 @@ fn capture_loop(simple: &Simple, sender: &mpsc::Sender<AudioFrame>) -> Result<()
             .map(|pair| i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0)
             .collect();
         let mut frame = AudioFrame::new(samples);
-        if frames_sent % 50 == 0 {
+        if frames_sent % 100 == 0 {
             frame.capture_latency_us = simple.get_latency().ok().map(|latency| latency.0);
         }
         if sender.blocking_send(frame).is_err() { return Ok(()); }

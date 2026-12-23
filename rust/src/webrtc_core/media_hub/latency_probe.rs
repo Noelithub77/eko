@@ -53,7 +53,7 @@ fn profile_native_audio_pipeline() -> Result<(), String> {
     let hub = MediaHub::start(None, None)?;
     std::thread::sleep(std::time::Duration::from_secs(3));
     let snapshot = tauri::async_runtime::block_on(hub.operator_status());
-    let progressed = snapshot.audio_frames_encoded >= 50;
+    let progressed = snapshot.audio_frames_encoded >= 100;
     let result = serde_json::json!({
         "environment": "local-native-capture",
         "success": progressed && snapshot.audio_write_errors == 0,
@@ -93,17 +93,17 @@ fn serve_native_benchmark_sender() -> Result<(), String> {
         }
     });
     tauri::async_runtime::block_on(async {
-        let offer = hub.create_sender_offer(device_id, &servers).await?;
-        let mut signals = offer.signals;
+        let (candidates, mut signals) = tokio::sync::mpsc::unbounded_channel();
+        let description = hub.create_sender_offer(&device_id, &servers, candidates).await?;
         let emit = |event: serde_json::Value| -> Result<(), String> {
             println!("EKO_NATIVE_EVENT={event}");
             std::io::stdout().flush().map_err(|error| error.to_string())
         };
-        emit(serde_json::json!({ "kind": "offer", "description": offer.description }))?;
+        emit(serde_json::json!({ "kind": "offer", "description": description }))?;
         loop {
             tokio::select! {
                 signal = signals.recv() => {
-                    if let Some(super::MediaSignal::IceCandidate(candidate)) = signal {
+                    if let Some(candidate) = signal {
                         emit(serde_json::json!({ "kind": "candidate", "candidate": candidate }))?;
                     }
                 }

@@ -62,13 +62,14 @@ mod tests {
     fn fragmented_callbacks_produce_exact_packets_and_discard_stale_partial_audio() {
         let mut packets = Vec::new();
         let mut packetizer = Packetizer::default();
-        packetizer.push(vec![0.25; 1000], |frame| packets.push(frame));
+        const PART: usize = SAMPLES_PER_PACKET / 2 + 20;
+        packetizer.push(vec![0.25; PART], |frame| packets.push(frame));
         assert!(packets.is_empty());
-        packetizer.push(vec![0.5; 1000], |frame| packets.push(frame));
+        packetizer.push(vec![0.5; PART], |frame| packets.push(frame));
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].samples.len(), SAMPLES_PER_PACKET);
-        assert_eq!(packets[0].samples[999], 0.25);
-        assert_eq!(packets[0].samples[1000], 0.5);
+        assert_eq!(packets[0].samples[PART - 1], 0.25);
+        assert_eq!(packets[0].samples[PART], 0.5);
         packetizer.started_at = Instant::now().checked_sub(std::time::Duration::from_millis(100));
         packetizer.push(vec![0.75; SAMPLES_PER_PACKET], |frame| packets.push(frame));
         assert_eq!(packets.len(), 2);

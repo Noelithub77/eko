@@ -96,12 +96,12 @@ mod tests {
     fn receiver_profiles_require_connected_identity_and_use_desktop_room() -> Result<(), String> {
         let mut store = SessionStore::default();
         let started = store.start_stream("127.0.0.1".into(), 13370, None)?;
-        store.submit_join_request(JoinRequest { device_id: "profiler-test".into(), device_name: "Test".into(), method: JoinMethod::Qr })?;
+        store.submit_join_request(JoinRequest { device_id: "profiler-test".into(), device_name: "Test".into(), method: JoinMethod::Qr, resume: None })?;
         let session = Arc::new(Mutex::new(store));
         assert!(record_receiver(sample(), "profiler-test", &session).is_err());
         { let mut store = session.lock().map_err(|error| error.to_string())?;
           store.allow_device("profiler-test".into());
-          store.mark_device_connected("profiler-test".into()); }
+          store.mark_device_connected("profiler-test"); }
         assert!(record_receiver(sample(), "another-device", &session).is_err());
         record_receiver(sample(), "profiler-test", &session)?;
         let snapshots = get_stream_profiler()?;

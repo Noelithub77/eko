@@ -1,35 +1,22 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::Message;
-use webrtc::ice_transport::ice_server::RTCIceServer;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
 
-use crate::domain::{
-    DeviceConnectionState, HostedPairingDetails, SignalClientMessage, SignalServerMessage,
-};
-use crate::webrtc_core::media_hub::{MediaSignal, SharedMediaHub};
+use super::receiver::{answer_message, receiver_lost, report_failure, updates_for, Told};
+use super::{push_session_event, HostContext, HostedRoom, SharedSession};
+use crate::domain::{IceCandidateMessage, SignalClientMessage, SignalServerMessage};
+use crate::session::room_session::SignalRoute;
+use crate::webrtc_core::media_hub::SharedMediaHub;
 
-use super::{
-    emit_room_session, next_playback_start_ms, receiver_ready_response, unix_time_ms,
-    SharedSession, PLAYBACK_JITTER_BUFFER_TARGET_MS,
-};
-
-const DEFAULT_RELAY_URL: &str = "https://eko.noelmcv7.workers.dev";
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct HostedRoomResponse {
-    room_id: String,
-    host_token: String,
-    join_token: String,
-    socket_url: String,
-    client_url: String,
-    #[serde(default)]
-    ice_servers: Vec<RTCIceServer>,
-}
+const KEEPALIVE: Duration = Duration::from_secs(30);
+/// Two missed replies: the socket died without closing, as after sleep or a network change.
+const SILENT_SOCKET: Duration = Duration::from_secs(75);
+const MAX_RETRY_SECONDS: u64 = 8;
 
 #[derive(Serialize)]
 #[serde(
@@ -56,12 +43,11 @@ enum RelayHostMessage<'a> {
     rename_all_fields = "camelCase"
 )]
 enum RelayServerMessage {
-    Ready {
-        role: String,
-    },
+    Ready,
     Signal {
         device_id: String,
-        payload: Box<SignalClientMessage>,
+        /// Newer receivers may send kinds this version does not know.
+        payload: serde_json::Value,
     },
     PeerLeft {
         device_id: String,
@@ -74,82 +60,21 @@ enum RelayServerMessage {
     },
 }
 
-struct ReceiverState {
-    last_state: Option<DeviceConnectionState>,
-    media_signals: Option<mpsc::UnboundedReceiver<MediaSignal>>,
-}
-
 pub struct HostedSignaling {
-    room: HostedRoomResponse,
     shutdown: Option<oneshot::Sender<()>>,
-    _task: tauri::async_runtime::JoinHandle<()>,
 }
 
 impl HostedSignaling {
-    pub async fn create() -> Result<(HostedPairingDetails, HostedRoomResponse), String> {
-        let relay_url = std::env::var("EKO_RELAY_URL")
-            .unwrap_or_else(|_| DEFAULT_RELAY_URL.to_string())
-            .trim_end_matches('/')
-            .to_string();
-        let client = reqwest::Client::new();
-        let mut room = client
-            .post(format!("{relay_url}/v1/rooms"))
-            .timeout(Duration::from_secs(8))
-            .json(&serde_json::json!({}))
-            .send()
-            .await
-            .map_err(|error| format!("Hosted pairing is unavailable: {error}"))?
-            .error_for_status()
-            .map_err(|error| format!("Hosted pairing was rejected: {error}"))?
-            .json::<HostedRoomResponse>()
-            .await
-            .map_err(|error| format!("Hosted pairing returned invalid data: {error}"))?;
-        room.ice_servers = client
-            .get(format!("{relay_url}/v1/rooms/{}/turn", room.room_id))
-            .bearer_auth(&room.host_token)
-            .timeout(Duration::from_secs(8))
-            .send()
-            .await
-            .map_err(|error| format!("Hosted TURN is unavailable: {error}"))?
-            .error_for_status()
-            .map_err(|error| format!("Hosted TURN was rejected: {error}"))?
-            .json::<TurnCredentialsResponse>()
-            .await
-            .map_err(|error| format!("Hosted TURN returned invalid data: {error}"))?
-            .ice_servers
-            .into_iter()
-            .map(Into::into)
-            .collect();
-        log::info!(
-            "Hosted TURN credentials ready for room {} ({} ICE servers)",
-            room.room_id,
-            room.ice_servers.len()
-        );
-        let details = HostedPairingDetails {
-            room_id: room.room_id.clone(),
-            join_token: room.join_token.clone(),
-            socket_url: room.socket_url.clone(),
-            client_url: room.client_url.clone(),
-        };
-        Ok((details, room))
-    }
-
     pub fn start(
-        room: HostedRoomResponse,
+        room: HostedRoom,
         session: SharedSession,
         media: SharedMediaHub,
         app: tauri::AppHandle,
     ) -> Self {
-        let task_room = room.clone();
+        let context = HostContext { session, media, app };
         let (shutdown, shutdown_receiver) = oneshot::channel();
-        let task = tauri::async_runtime::spawn(async move {
-            run_with_reconnect(task_room, session, media, app, shutdown_receiver).await;
-        });
-        Self {
-            room,
-            shutdown: Some(shutdown),
-            _task: task,
-        }
+        tauri::async_runtime::spawn(run_with_reconnect(room, context, shutdown_receiver));
+        Self { shutdown: Some(shutdown) }
     }
 
     pub fn stop(&mut self) {
@@ -159,321 +84,180 @@ impl HostedSignaling {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TurnCredentialsResponse {
-    ice_servers: Vec<HostedIceServer>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HostedIceServer {
-    urls: Vec<String>,
-    #[serde(default)]
-    username: String,
-    #[serde(default)]
-    credential: String,
-}
-
-impl From<HostedIceServer> for RTCIceServer {
-    fn from(server: HostedIceServer) -> Self {
-        Self {
-            urls: server.urls,
-            username: server.username,
-            credential: server.credential,
-        }
-    }
-}
-
 impl Drop for HostedSignaling {
     fn drop(&mut self) {
         self.stop();
-        log::info!("Hosted signaling stopped for room {}", self.room.room_id);
     }
 }
 
 async fn run_with_reconnect(
-    room: HostedRoomResponse,
-    session: SharedSession,
-    media: SharedMediaHub,
-    app: tauri::AppHandle,
+    mut room: HostedRoom,
+    context: HostContext,
     mut shutdown: oneshot::Receiver<()>,
 ) {
     let mut retry_seconds = 1;
     loop {
-        let connection = run_connection(&room, &session, &media, &app, &mut shutdown).await;
-        match connection {
-            ConnectionEnd::Stopped => return,
-            ConnectionEnd::RoomClosed => return,
-            ConnectionEnd::Retry(message) => {
+        match run_connection(&mut room, &context, &mut shutdown).await {
+            ConnectionEnd::Stopped => break,
+            ConnectionEnd::RoomClosed => {
+                let message = "Online pairing ended. Restart the stream to pair new devices online.";
+                push_session_event(&context.session, &context.app, "warn", message);
+                break;
+            }
+            ConnectionEnd::Retry { message, was_ready } => {
+                if was_ready {
+                    retry_seconds = 1;
+                }
                 log::warn!("Hosted signaling disconnected: {message}");
                 tokio::select! {
-                    _ = &mut shutdown => return,
+                    _ = &mut shutdown => break,
                     _ = tokio::time::sleep(Duration::from_secs(retry_seconds)) => {}
                 }
-                retry_seconds = (retry_seconds * 2).min(8);
+                retry_seconds = (retry_seconds * 2).min(MAX_RETRY_SECONDS);
             }
         }
     }
+    log::info!("Hosted signaling stopped for room {}", room.id());
 }
 
 enum ConnectionEnd {
     Stopped,
     RoomClosed,
-    Retry(String),
+    Retry { message: String, was_ready: bool },
 }
 
 async fn run_connection(
-    room: &HostedRoomResponse,
-    session: &SharedSession,
-    media: &SharedMediaHub,
-    app: &tauri::AppHandle,
+    room: &mut HostedRoom,
+    context: &HostContext,
     shutdown: &mut oneshot::Receiver<()>,
 ) -> ConnectionEnd {
-    let connection = tokio_tungstenite::connect_async(&room.socket_url).await;
+    let mut was_ready = false;
+    match relay_loop(room, context, shutdown, &mut was_ready).await {
+        Ok(end) => end,
+        Err(message) => ConnectionEnd::Retry { message, was_ready },
+    }
+}
+
+async fn relay_loop(
+    room: &mut HostedRoom,
+    context: &HostContext,
+    shutdown: &mut oneshot::Receiver<()>,
+    was_ready: &mut bool,
+) -> Result<ConnectionEnd, String> {
+    let socket_url = room.socket_url().to_string();
+    let (connection, ()) = tokio::join!(
+        tokio_tungstenite::connect_async(&socket_url),
+        room.refresh_credentials()
+    );
     let (socket, _) = match connection {
-        Ok(result) => result,
-        Err(error) => return ConnectionEnd::Retry(error.to_string()),
+        Ok(connection) => connection,
+        // The relay forgets a room whose desktop stayed away, and will not know it again.
+        Err(SocketError::Http(response)) if response.status().as_u16() == 404 => {
+            return Ok(ConnectionEnd::RoomClosed);
+        }
+        Err(error) => return Err(error.to_string()),
     };
     let (mut writer, mut reader) = socket.split();
-    if send_relay(
-        &mut writer,
-        &RelayHostMessage::Hello {
-            role: "host",
-            token: &room.host_token,
-        },
-    )
-    .await
-    .is_err()
-    {
-        return ConnectionEnd::Retry("Could not authenticate hosted desktop".to_string());
-    }
+    send_relay(&mut writer, &RelayHostMessage::Hello { role: "host", token: room.host_token() }).await?;
 
-    let mut receivers: HashMap<String, ReceiverState> = HashMap::new();
-    let mut approval_tick = tokio::time::interval(Duration::from_millis(400));
+    let mut changes = context
+        .session
+        .lock()
+        .map_err(|error| error.to_string())?
+        .device_changes();
+    let (candidates, mut new_candidates) = mpsc::unbounded_channel::<IceCandidateMessage>();
+    let mut receivers: HashMap<String, Told> = HashMap::new();
+    let mut keepalive = tokio::time::interval(KEEPALIVE);
+    let mut heard_at = Instant::now();
     loop {
         tokio::select! {
             _ = &mut *shutdown => {
                 let _ = send_relay(&mut writer, &RelayHostMessage::CloseRoom).await;
-                return ConnectionEnd::Stopped;
+                return Ok(ConnectionEnd::Stopped);
             }
-            _ = approval_tick.tick() => {
-                if let Err(error) = send_receiver_updates(
-                    &mut writer,
-                    &mut receivers,
-                    session,
-                    media,
-                    &room.ice_servers,
-                )
-                .await {
-                    return ConnectionEnd::Retry(error);
+            changed = changes.changed() => {
+                changed.map_err(|error| error.to_string())?;
+                for (device_id, told) in &mut receivers {
+                    update_receiver(&mut writer, context, room, device_id, told, &candidates).await?;
                 }
+            }
+            Some(candidate) = new_candidates.recv() => {
+                let device_id = candidate.device_id.clone();
+                send_signal(&mut writer, &device_id, &SignalServerMessage::HostIceCandidate { candidate }).await?;
+            }
+            _ = keepalive.tick() => {
+                if heard_at.elapsed() > SILENT_SOCKET {
+                    return Err("Hosted socket went silent".to_string());
+                }
+                // The relay answers this itself, without waking the room.
+                writer.send(Message::Text("ping".into())).await.map_err(|error| error.to_string())?;
             }
             message = reader.next() => {
-                let Some(message) = message else {
-                    return ConnectionEnd::Retry("Hosted socket closed".to_string());
-                };
                 let text = match message {
-                    Ok(Message::Text(text)) => text,
-                    Ok(Message::Close(_)) => return ConnectionEnd::Retry("Hosted socket closed".to_string()),
-                    Ok(_) => continue,
-                    Err(error) => return ConnectionEnd::Retry(error.to_string()),
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Close(_))) | None => return Err("Hosted socket closed".to_string()),
+                    Some(Ok(_)) => continue,
+                    Some(Err(error)) => return Err(error.to_string()),
                 };
-                let relay = match serde_json::from_str::<RelayServerMessage>(&text) {
-                    Ok(message) => message,
-                    Err(error) => return ConnectionEnd::Retry(error.to_string()),
-                };
-                match relay {
-                    RelayServerMessage::Ready { role } => log::info!("Hosted signaling authenticated as {role}"),
-                    RelayServerMessage::Signal { device_id, payload } => {
-                        receivers.entry(device_id.clone()).or_insert(ReceiverState {
-                            last_state: None,
-                            media_signals: None,
-                        });
-                        if let Err(error) = handle_receiver_message(
-                            &mut writer,
-                            &mut receivers,
-                            device_id,
-                            *payload,
-                            session,
-                            media,
-                            app,
-                        ).await {
-                            log::warn!("Hosted receiver message failed: {error}");
+                heard_at = Instant::now();
+                match serde_json::from_str::<RelayServerMessage>(&text) {
+                    Ok(RelayServerMessage::Ready) => *was_ready = true,
+                    Ok(RelayServerMessage::Signal { device_id, payload }) => {
+                        let message = match serde_json::from_value::<SignalClientMessage>(payload) {
+                            Ok(message) => message,
+                            Err(error) => {
+                                log::warn!("Ignored a receiver message: {error}");
+                                continue;
+                            }
+                        };
+                        let joins = matches!(message, SignalClientMessage::JoinRequest { .. });
+                        match answer_message(context, SignalRoute::Online, &device_id, message).await {
+                            Ok(Some(response)) => send_signal(&mut writer, &device_id, &response).await?,
+                            Ok(None) if joins => {
+                                room.refresh_credentials().await;
+                                let told = receivers.entry(device_id.clone()).or_default();
+                                *told = Told::Nothing;
+                                update_receiver(&mut writer, context, room, &device_id, told, &candidates).await?;
+                            }
+                            Ok(None) => {}
+                            Err(error) => log::warn!("Receiver {device_id}: {error}"),
                         }
                     }
-                    RelayServerMessage::PeerLeft { device_id } => {
+                    Ok(RelayServerMessage::PeerLeft { device_id }) => {
                         receivers.remove(&device_id);
-                        media.close_peer(&device_id).await;
-                        if let Ok(mut store) = session.lock() {
-                            emit_room_session(app, store.mark_device_disconnected(&device_id));
-                        }
+                        receiver_lost(context, SignalRoute::Online, &device_id).await;
                     }
-                    RelayServerMessage::RoomClosed => return ConnectionEnd::RoomClosed,
-                    RelayServerMessage::Error { message } => log::warn!("Hosted relay error: {message}"),
-                    RelayServerMessage::HostConnected | RelayServerMessage::HostReconnecting => {}
+                    Ok(RelayServerMessage::RoomClosed) => return Ok(ConnectionEnd::RoomClosed),
+                    Ok(RelayServerMessage::Error { message }) => log::warn!("Hosted relay error: {message}"),
+                    Ok(RelayServerMessage::HostConnected | RelayServerMessage::HostReconnecting) => {}
+                    Err(_) if text.as_str() == "pong" => {}
+                    Err(error) => log::warn!("Ignored a relay message: {error}"),
                 }
             }
         }
     }
 }
 
-async fn handle_receiver_message<S>(
+/// One receiver's failure must not end signaling for the others.
+async fn update_receiver<S>(
     writer: &mut S,
-    receivers: &mut HashMap<String, ReceiverState>,
-    device_id: String,
-    message: SignalClientMessage,
-    session: &SharedSession,
-    media: &SharedMediaHub,
-    app: &tauri::AppHandle,
+    context: &HostContext,
+    room: &HostedRoom,
+    device_id: &str,
+    told: &mut Told,
+    candidates: &mpsc::UnboundedSender<IceCandidateMessage>,
 ) -> Result<(), String>
 where
-    S: futures_util::Sink<Message> + Unpin,
+    S: Sink<Message> + Unpin,
     S::Error: std::fmt::Display,
 {
-    let response = match message {
-        SignalClientMessage::JoinRequest { mut request } => {
-            request.device_id = device_id.clone();
-            super::join_response(session, app, request)
-        }
-        SignalClientMessage::ReceiverReady { .. } => {
-            receiver_ready_response(session, app, device_id.clone())
-        }
-        SignalClientMessage::Answer { mut description } => {
-            description.device_id = device_id.clone();
-            media.accept_answer(description).await?;
-            SignalServerMessage::PlaybackSchedule {
-                play_at_server_ms: next_playback_start_ms(),
-                jitter_buffer_target_ms: PLAYBACK_JITTER_BUFFER_TARGET_MS,
+    match updates_for(context, SignalRoute::Online, device_id, told, room.ice_servers(), candidates).await {
+        Ok(updates) => {
+            for update in &updates {
+                send_signal(writer, device_id, update).await?;
             }
         }
-        SignalClientMessage::IceCandidate { mut candidate } => {
-            candidate.device_id = device_id.clone();
-            media.add_ice_candidate(candidate).await?;
-            SignalServerMessage::SignalAck {
-                message: "Signal received".to_string(),
-            }
-        }
-        SignalClientMessage::ClockSyncRequest {
-            request_id,
-            client_sent_at_ms,
-        } => SignalServerMessage::ClockSyncResponse {
-            request_id,
-            client_sent_at_ms,
-            server_received_at_ms: unix_time_ms(),
-            server_sent_at_ms: unix_time_ms(),
-        },
-        SignalClientMessage::UpdateReceiverName { name, .. } => {
-            if let Ok(mut store) = session.lock() {
-                emit_room_session(app, store.update_device_name(device_id.clone(), name));
-            }
-            SignalServerMessage::SignalAck {
-                message: "Receiver updated".to_string(),
-            }
-        }
-        SignalClientMessage::ProfilerSample { sample } => {
-            let sample = crate::profiler::with_native_transport(sample, media).await;
-            crate::profiler::record_receiver(sample, &device_id, session)?;
-            SignalServerMessage::SignalAck {
-                message: "Profiler sample received".to_string(),
-            }
-        }
-        SignalClientMessage::Offer { .. } => SignalServerMessage::Error {
-            message: "Receivers should answer the host offer.".to_string(),
-        },
-    };
-    if let Some(state) = receivers.get_mut(&device_id) {
-        if matches!(response, SignalServerMessage::PermissionChanged { .. }) {
-            state.last_state = None;
-        }
-    }
-    send_signal(writer, &device_id, &response).await
-}
-
-async fn send_receiver_updates<S>(
-    writer: &mut S,
-    receivers: &mut HashMap<String, ReceiverState>,
-    session: &SharedSession,
-    media: &SharedMediaHub,
-    ice_servers: &[RTCIceServer],
-) -> Result<(), String>
-where
-    S: futures_util::Sink<Message> + Unpin,
-    S::Error: std::fmt::Display,
-{
-    let device_ids: Vec<String> = receivers.keys().cloned().collect();
-    for device_id in device_ids {
-        let Some(state) = receivers.get_mut(&device_id) else {
-            continue;
-        };
-        let current = session
-            .lock()
-            .map_err(|error| error.to_string())?
-            .device_state(&device_id);
-        if let Some(device_state) = current {
-            if state.last_state.as_ref() != Some(&device_state) {
-                state.last_state = Some(device_state.clone());
-                let snapshot = session
-                    .lock()
-                    .map_err(|error| error.to_string())?
-                    .snapshot();
-                send_signal(
-                    writer,
-                    &device_id,
-                    &SignalServerMessage::PermissionChanged {
-                        device_id: device_id.clone(),
-                        state: device_state.clone(),
-                        session: snapshot,
-                    },
-                )
-                .await?;
-                if device_state == DeviceConnectionState::Connecting {
-                    let offer = media
-                        .create_sender_offer(device_id.clone(), ice_servers)
-                        .await?;
-                    send_signal(
-                        writer,
-                        &device_id,
-                        &SignalServerMessage::HostOffer {
-                            description: offer.description,
-                        },
-                    )
-                    .await?;
-                    state.media_signals = Some(offer.signals);
-                }
-            }
-        } else {
-            if state.last_state.as_ref() == Some(&DeviceConnectionState::Disconnected) {
-                continue;
-            }
-            state.last_state = Some(DeviceConnectionState::Disconnected);
-            let snapshot = session
-                .lock()
-                .map_err(|error| error.to_string())?
-                .snapshot();
-            send_signal(
-                writer,
-                &device_id,
-                &SignalServerMessage::PermissionChanged {
-                    device_id: device_id.clone(),
-                    state: DeviceConnectionState::Disconnected,
-                    session: snapshot,
-                },
-            )
-            .await?;
-            media.close_peer(&device_id).await;
-            continue;
-        }
-        if let Some(signals) = state.media_signals.as_mut() {
-            while let Ok(MediaSignal::IceCandidate(candidate)) = signals.try_recv() {
-                send_signal(
-                    writer,
-                    &device_id,
-                    &SignalServerMessage::HostIceCandidate { candidate },
-                )
-                .await?;
-            }
-        }
+        Err(error) => report_failure(context, device_id, &error),
     }
     Ok(())
 }
@@ -484,7 +268,7 @@ async fn send_signal<S>(
     payload: &SignalServerMessage,
 ) -> Result<(), String>
 where
-    S: futures_util::Sink<Message> + Unpin,
+    S: Sink<Message> + Unpin,
     S::Error: std::fmt::Display,
 {
     send_relay(writer, &RelayHostMessage::Signal { device_id, payload }).await
@@ -492,7 +276,7 @@ where
 
 async fn send_relay<S, T>(writer: &mut S, message: &T) -> Result<(), String>
 where
-    S: futures_util::Sink<Message> + Unpin,
+    S: Sink<Message> + Unpin,
     S::Error: std::fmt::Display,
     T: Serialize,
 {

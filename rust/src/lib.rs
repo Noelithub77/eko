@@ -21,7 +21,7 @@ use discovery::{DiscoveredHost, DiscoveryAdvertiser};
 use domain::{JoinMethod, JoinRequest, RoomSession, StartStreamResult};
 use mobile_receiver::NativeReceiverManager;
 use session::SessionStore;
-use signaling::{emit_room_session, HostedSignaling, SharedSession, SignalingServer};
+use signaling::{emit_room_session, HostedRoom, HostedSignaling, SharedSession, SignalingServer};
 use tauri_plugin_log::fern::colors::{Color, ColoredLevelConfig};
 use tauri_plugin_log::{Target, TargetKind};
 use webrtc_core::media_hub::{MediaHub, SharedMediaHub};
@@ -71,14 +71,14 @@ async fn start_stream(
         SignalingServer::start(Arc::clone(&state.session), Arc::clone(&media), app.clone())?;
     let port = server.port();
     log::info!("Signaling server started on port {port}");
-    let hosted_room = match HostedSignaling::create().await {
+    let hosted_room = match HostedRoom::create().await {
         Ok(room) => Some(room),
         Err(error) => {
             log::warn!("{error}");
             None
         }
     };
-    let hosted_details = hosted_room.as_ref().map(|(details, _)| details.clone());
+    let hosted_details = hosted_room.as_ref().map(HostedRoom::pairing);
     let mut result = state
         .session
         .lock()
@@ -92,7 +92,7 @@ async fn start_stream(
         .set_lan_discovery(true)?;
 
     *state.signaling.lock().map_err(|error| error.to_string())? = Some(server);
-    if let Some((_, room)) = hosted_room {
+    if let Some(room) = hosted_room {
         *state
             .hosted_signaling
             .lock()
@@ -225,11 +225,12 @@ fn allow_device(
 
 #[tauri::command]
 #[specta::specta]
-fn deny_device(
+async fn deny_device(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     device_id: String,
 ) -> Result<RoomSession, String> {
+    close_media(&state, &device_id).await?;
     let session = state
         .session
         .lock()
@@ -262,14 +263,7 @@ async fn disconnect_device(
     state: tauri::State<'_, AppState>,
     device_id: String,
 ) -> Result<RoomSession, String> {
-    let media = state
-        .media
-        .lock()
-        .map_err(|error| error.to_string())?
-        .clone();
-    if let Some(media) = media {
-        media.close_peer(&device_id).await;
-    }
+    close_media(&state, &device_id).await?;
     let session = state
         .session
         .lock()
@@ -382,6 +376,18 @@ async fn stop_media(state: &tauri::State<'_, AppState>) -> Result<(), String> {
         media.stop().await;
     }
 
+    Ok(())
+}
+
+async fn close_media(state: &tauri::State<'_, AppState>, device_id: &str) -> Result<(), String> {
+    let media = state
+        .media
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone();
+    if let Some(media) = media {
+        media.close_peer(device_id).await;
+    }
     Ok(())
 }
 

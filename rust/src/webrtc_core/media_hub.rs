@@ -1,13 +1,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use serde::Serialize;
 use tokio::sync::{mpsc, Mutex};
-use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_OPUS};
-use webrtc::api::APIBuilder;
+use webrtc::api::media_engine::MIME_TYPE_OPUS;
 use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_server::RTCIceServer;
-use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
@@ -15,28 +13,17 @@ use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSampl
 use webrtc::track::track_local::TrackLocal;
 
 use crate::audio::frame::SAMPLE_RATE;
-use crate::audio::timing::{AudioTiming, TimingSnapshot};
-use crate::domain::{IceCandidateMessage, SessionDescriptionMessage};
-use crate::webrtc_core::candidate_path::{
-    connection_path_for, log_selected_candidate, selected_candidate_path,
-};
+use crate::audio::timing::AudioTiming;
+use crate::domain::{IceCandidateMessage, RoomSession, SessionDescriptionMessage};
+use crate::session::SessionStore;
 
 mod audio_loop;
+mod connection;
 #[cfg(test)]
 mod latency_probe;
+mod status;
 
 pub type SharedMediaHub = Arc<MediaHub>;
-
-#[derive(Clone, Debug)]
-pub enum MediaSignal {
-    IceCandidate(IceCandidateMessage),
-}
-
-#[derive(Debug)]
-pub struct MediaPeerOffer {
-    pub description: SessionDescriptionMessage,
-    pub signals: mpsc::UnboundedReceiver<MediaSignal>,
-}
 
 #[derive(Debug)]
 pub struct MediaHub {
@@ -60,35 +47,6 @@ struct AudioCounters {
     queue_timing: AudioTiming,
     encode_timing: AudioTiming,
     write_timing: AudioTiming,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MediaPeerOperatorStatus {
-    pub device_id: String,
-    pub peer_connection_state: String,
-    pub ice_connection_state: String,
-    pub outbound_audio_packets: u64,
-    pub outbound_audio_bytes: u64,
-    pub selected_candidate_type: Option<String>,
-    pub selected_remote_candidate_type: Option<String>,
-    pub selected_connection_path: Option<crate::domain::ConnectionPath>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MediaOperatorStatus {
-    pub audio_task_running: bool,
-    pub audio_frames_received: u64,
-    pub audio_frames_encoded: u64,
-    pub audio_samples_written: u64,
-    pub audio_write_errors: u64,
-    pub peers: Vec<MediaPeerOperatorStatus>,
-    pub stale_frames_dropped: u64,
-    pub capture_timing: TimingSnapshot,
-    pub queue_timing: TimingSnapshot,
-    pub encode_timing: TimingSnapshot,
-    pub write_timing: TimingSnapshot,
 }
 
 #[derive(Debug)]
@@ -138,133 +96,71 @@ impl MediaHub {
 
     pub async fn stop(&self) {
         self.stop_audio_tasks();
-        let mut peers = self.peers.lock().await;
+        // Closing runs state handlers that need this lock, so release it first.
+        let peers = std::mem::take(&mut *self.peers.lock().await);
         for peer in peers.values() {
             let _ = peer.connection.close().await;
         }
-        peers.clear();
     }
 
+    /// Candidates arrive on `signals` as ICE finds them.
     pub async fn create_sender_offer(
-        &self,
-        device_id: String,
-        extra_ice_servers: &[RTCIceServer],
-    ) -> Result<MediaPeerOffer, String> {
-        self.close_peer(&device_id).await;
-
+        self: &Arc<Self>,
+        device_id: &str,
+        ice_servers: &[RTCIceServer],
+        signals: mpsc::UnboundedSender<IceCandidateMessage>,
+    ) -> Result<SessionDescriptionMessage, String> {
+        self.close_peer(device_id).await;
         log::info!(
-            "Creating WebRTC sender for device {device_id}; ICE candidate filtering disabled; TURN servers={} ",
-            extra_ice_servers.len()
+            "Creating WebRTC sender for device {device_id}; TURN servers={}",
+            ice_servers.len()
         );
-        let api = webrtc_api_with_default_codecs()?;
-        let peer = Arc::new(
-            api.new_peer_connection(direct_ice_configuration(extra_ice_servers))
-                .await
-                .map_err(|error| error.to_string())?,
-        );
-        let (signal_sender, signal_receiver) = mpsc::unbounded_channel();
-        let candidate_device_id = device_id.clone();
-        let session = self.session.clone();
-        let app = self.app.clone();
-
+        let peer = connection::new_peer(ice_servers).await?;
+        let candidate_device_id = device_id.to_string();
         peer.on_ice_candidate(Box::new(move |candidate| {
-            let signal_sender = signal_sender.clone();
-            let candidate_device_id = candidate_device_id.clone();
+            let signals = signals.clone();
+            let device_id = candidate_device_id.clone();
             Box::pin(async move {
                 let Some(candidate) = candidate else {
                     return;
                 };
                 log::info!(
-                    "Local ICE candidate for device {candidate_device_id}: type={} address={} port={} protocol={}",
+                    "Local ICE candidate for device {device_id}: type={} port={} protocol={}",
                     candidate.typ,
-                    candidate.address,
                     candidate.port,
                     candidate.protocol
                 );
                 if let Ok(json) = candidate.to_json() {
-                    let _ = signal_sender.send(MediaSignal::IceCandidate(IceCandidateMessage {
-                        device_id: candidate_device_id,
+                    let _ = signals.send(IceCandidateMessage {
+                        device_id,
                         candidate: serde_json::to_string(&json).unwrap_or_default(),
-                    }));
+                    });
                 }
             })
         }));
-
-        let _sender = peer
-            .add_track(Arc::clone(&self.track) as Arc<dyn TrackLocal + Send + Sync>)
+        peer.add_track(Arc::clone(&self.track) as Arc<dyn TrackLocal + Send + Sync>)
             .await
             .map_err(|error| error.to_string())?;
-        log::info!("Track added for device {device_id}");
-
-        peer.on_peer_connection_state_change(Box::new({
-            let device_id = device_id.clone();
-            move |state| {
-                log::info!("Peer connection state for {device_id}: {state:?}");
-                Box::pin(async {})
-            }
-        }));
-        peer.on_ice_connection_state_change(Box::new({
-            let device_id = device_id.clone();
-            let stats_peer = Arc::clone(&peer);
-            let session = session.clone();
-            let app = app.clone();
-            move |state| {
-                log::info!("ICE connection state for {device_id}: {state:?}");
-                let device_id = device_id.clone();
-                let stats_peer = Arc::clone(&stats_peer);
-                let session = session.clone();
-                let app = app.clone();
-                Box::pin(async move {
-                    if state
-                        == webrtc::ice_transport::ice_connection_state::RTCIceConnectionState::Connected
-                    {
-                        let Some(candidate_path) =
-                            log_selected_candidate(&stats_peer, &device_id).await
-                        else {
-                            return;
-                        };
-                        let Some(connection_path) = connection_path_for(&candidate_path) else {
-                            return;
-                        };
-                        let (Some(session), Some(app)) = (session.as_ref(), app.as_ref()) else {
-                            return;
-                        };
-                        if let Ok(mut store) = session.lock() {
-                            let snapshot =
-                                store.set_device_connection_path(&device_id, connection_path);
-                            crate::signaling::emit_room_session(app, snapshot);
-                        } else {
-                            log::warn!(
-                                "Could not update connection path for device {device_id}"
-                            );
-                        }
-                    }
-                })
-            }
-        }));
+        connection::watch_peer(self, &peer, device_id);
 
         let offer = peer
             .create_offer(None)
             .await
             .map_err(|error| error.to_string())?;
+        self.peers.lock().await.insert(
+            device_id.to_string(),
+            Arc::new(MediaPeer {
+                connection: Arc::clone(&peer),
+                remote_signal: Mutex::new(RemoteSignalState::default()),
+            }),
+        );
         peer.set_local_description(offer.clone())
             .await
             .map_err(|error| error.to_string())?;
 
-        self.peers.lock().await.insert(
-            device_id.clone(),
-            Arc::new(MediaPeer {
-                connection: peer,
-                remote_signal: Mutex::new(RemoteSignalState::default()),
-            }),
-        );
-
-        Ok(MediaPeerOffer {
-            description: SessionDescriptionMessage {
-                device_id,
-                sdp: offer.sdp,
-            },
-            signals: signal_receiver,
+        Ok(SessionDescriptionMessage {
+            device_id: device_id.to_string(),
+            sdp: offer.sdp,
         })
     }
 
@@ -320,7 +216,7 @@ impl MediaHub {
         log::info!(
             "Remote ICE candidate received for device {}: {}",
             candidate.device_id,
-            describe_ice_candidate(&parsed),
+            connection::describe_ice_candidate(&parsed),
         );
         {
             let mut signal = peer.remote_signal.lock().await;
@@ -340,83 +236,63 @@ impl MediaHub {
     }
 
     pub async fn close_peer(&self, device_id: &str) {
-        if let Some(peer) = self.peers.lock().await.remove(device_id) {
+        let peer = self.peers.lock().await.remove(device_id);
+        if let Some(peer) = peer {
             let _ = peer.connection.close().await;
+        }
+    }
+
+    /// True while this device still has a media path that ICE has not given up on.
+    pub async fn has_live_peer(&self, device_id: &str) -> bool {
+        self.peers.lock().await.get(device_id).is_some_and(|peer| {
+            matches!(
+                peer.connection.connection_state(),
+                RTCPeerConnectionState::Connected | RTCPeerConnectionState::Disconnected
+            )
+        })
+    }
+
+    async fn peer_connected(&self, device_id: &str, connection: &Arc<RTCPeerConnection>) {
+        if self.owns(device_id, connection).await {
+            self.update_session(|store| store.mark_device_connected(device_id));
+        }
+    }
+
+    async fn peer_lost(&self, device_id: &str, connection: &Arc<RTCPeerConnection>) {
+        if !self.owns(device_id, connection).await {
+            return;
+        }
+        self.peers.lock().await.remove(device_id);
+        self.update_session(|store| store.mark_device_disconnected(device_id));
+        // Closing reports another state change, which waits for the handler that called us.
+        let connection = Arc::clone(connection);
+        tauri::async_runtime::spawn(async move {
+            let _ = connection.close().await;
+        });
+    }
+
+    /// A replaced peer can still report states that must not touch its successor.
+    async fn owns(&self, device_id: &str, connection: &Arc<RTCPeerConnection>) -> bool {
+        self.peers
+            .lock()
+            .await
+            .get(device_id)
+            .is_some_and(|peer| Arc::ptr_eq(&peer.connection, connection))
+    }
+
+    fn update_session(&self, update: impl FnOnce(&mut SessionStore) -> RoomSession) {
+        let (Some(session), Some(app)) = (&self.session, &self.app) else {
+            return;
+        };
+        match session.lock() {
+            Ok(mut store) => crate::signaling::emit_room_session(app, update(&mut store)),
+            Err(error) => log::warn!("Could not update the device state: {error}"),
         }
     }
 
     pub async fn round_trip_ms(&self, device_id: &str) -> Option<f64> {
         let peer = self.peers.lock().await.get(device_id).cloned()?;
         crate::webrtc_core::candidate_path::round_trip_ms(&peer.connection).await
-    }
-
-    pub async fn operator_status(&self) -> MediaOperatorStatus {
-        use std::sync::atomic::Ordering;
-
-        let peers = self.peers.lock().await.clone();
-        let mut peer_statuses = Vec::with_capacity(peers.len());
-
-        for (device_id, peer) in peers {
-            let stats = peer.connection.get_stats().await;
-            let mut outbound_audio_packets = 0_u64;
-            let mut outbound_audio_bytes = 0_u64;
-
-            for report in stats.reports.values() {
-                match report {
-                    webrtc::stats::StatsReportType::OutboundRTP(outbound)
-                        if outbound.kind == "audio" =>
-                    {
-                        outbound_audio_packets =
-                            outbound_audio_packets.saturating_add(outbound.packets_sent);
-                        outbound_audio_bytes =
-                            outbound_audio_bytes.saturating_add(outbound.bytes_sent);
-                    }
-                    _ => {}
-                }
-            }
-
-            let selected_path = selected_candidate_path(&peer.connection).await;
-            let selected_candidate_type = selected_path
-                .as_ref()
-                .map(|path| path.local_candidate_type.clone());
-            let selected_remote_candidate_type = selected_path
-                .as_ref()
-                .map(|path| path.remote_candidate_type.clone());
-            let selected_connection_path = selected_path.as_ref().and_then(connection_path_for);
-
-            peer_statuses.push(MediaPeerOperatorStatus {
-                device_id,
-                peer_connection_state: format!("{:?}", peer.connection.connection_state())
-                    .to_ascii_lowercase(),
-                ice_connection_state: format!("{:?}", peer.connection.ice_connection_state())
-                    .to_ascii_lowercase(),
-                outbound_audio_packets,
-                outbound_audio_bytes,
-                selected_candidate_type,
-                selected_remote_candidate_type,
-                selected_connection_path,
-            });
-        }
-
-        let audio_task_running = self
-            .audio_task
-            .lock()
-            .map(|task| task.is_some())
-            .unwrap_or(false);
-
-        MediaOperatorStatus {
-            audio_task_running,
-            audio_frames_received: self.audio_counters.frames_received.load(Ordering::Relaxed),
-            audio_frames_encoded: self.audio_counters.frames_encoded.load(Ordering::Relaxed),
-            audio_samples_written: self.audio_counters.samples_written.load(Ordering::Relaxed),
-            audio_write_errors: self.audio_counters.write_errors.load(Ordering::Relaxed),
-            peers: peer_statuses,
-            stale_frames_dropped: self.audio_counters.stale_frames_dropped.load(Ordering::Relaxed),
-            capture_timing: self.audio_counters.capture_timing.snapshot(),
-            queue_timing: self.audio_counters.queue_timing.snapshot(),
-            encode_timing: self.audio_counters.encode_timing.snapshot(),
-            write_timing: self.audio_counters.write_timing.snapshot(),
-        }
     }
 
     fn stop_audio_tasks(&self) {
@@ -447,53 +323,4 @@ impl Drop for MediaHub {
     fn drop(&mut self) {
         self.stop_audio_tasks();
     }
-}
-
-fn webrtc_api_with_default_codecs() -> Result<webrtc::api::API, String> {
-    let mut media_engine = MediaEngine::default();
-    media_engine
-        .register_default_codecs()
-        .map_err(|error| error.to_string())?;
-    Ok(APIBuilder::new().with_media_engine(media_engine).build())
-}
-
-fn direct_ice_configuration(extra_ice_servers: &[RTCIceServer]) -> RTCConfiguration {
-    let mut ice_servers = vec![RTCIceServer {
-        urls: vec![
-            "stun:stun.cloudflare.com:3478".to_string(),
-            "stun:stun.cloudflare.com:53".to_string(),
-        ],
-        ..Default::default()
-    }];
-    ice_servers.extend_from_slice(extra_ice_servers);
-    let config = RTCConfiguration { ice_servers, ..Default::default() };
-    #[cfg(test)]
-    let config = if std::env::var("EKO_BENCH_FORCE_RELAY").as_deref() == Ok("1") {
-        RTCConfiguration { ice_transport_policy: webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy::Relay, ..config }
-    } else { config };
-    config
-}
-
-fn describe_ice_candidate(candidate: &RTCIceCandidateInit) -> String {
-    let fields: Vec<&str> = candidate.candidate.split_whitespace().collect();
-    let protocol = fields.get(2).copied().unwrap_or("unknown");
-    let address = fields.get(4).copied().unwrap_or("unknown");
-    let port = fields.get(5).copied().unwrap_or("unknown");
-    let candidate_type = fields
-        .windows(2)
-        .find(|pair| pair[0] == "typ")
-        .map(|pair| pair[1])
-        .unwrap_or("unknown");
-    let address_kind = if address.ends_with(".local") {
-        "mdns"
-    } else if address.parse::<std::net::Ipv4Addr>().is_ok() {
-        "ipv4"
-    } else if address.contains(':') {
-        "ipv6"
-    } else {
-        "opaque"
-    };
-    format!(
-        "type={candidate_type} address_kind={address_kind} port={port} protocol={protocol}"
-    )
 }

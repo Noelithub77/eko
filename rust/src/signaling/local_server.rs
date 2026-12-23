@@ -1,20 +1,21 @@
 use std::net::TcpListener as StdTcpListener;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
 
-use crate::domain::DeviceConnectionState;
+use super::receiver::{answer_message, receiver_lost, report_failure, updates_for, Told};
+use super::{log_dedup, HostContext, SharedSession, PAIRING_PORT};
+use crate::domain::{IceCandidateMessage, SignalClientMessage, SignalServerMessage};
+use crate::session::room_session::SignalRoute;
 use crate::web_client;
-use crate::webrtc_core::media_hub::{MediaSignal, SharedMediaHub};
+use crate::webrtc_core::media_hub::SharedMediaHub;
 
-use super::{
-    emit_room_session, forward_media_signals, handle_client_message, log_dedup, push_session_event,
-    send_permission_update, SharedSession, PAIRING_PORT,
-};
+static NEXT_SOCKET: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
 pub struct SignalingServer {
@@ -41,9 +42,8 @@ impl SignalingServer {
             .map_err(|error| error.to_string())?
             .port();
         let (shutdown, shutdown_receiver) = oneshot::channel();
-        let task = tauri::async_runtime::spawn(async move {
-            run_server(listener, session, media, app, shutdown_receiver).await;
-        });
+        let context = HostContext { session, media, app };
+        let task = tauri::async_runtime::spawn(run_server(listener, context, shutdown_receiver));
 
         Ok(Self {
             port,
@@ -72,9 +72,7 @@ impl Drop for SignalingServer {
 
 async fn run_server(
     listener: TcpListener,
-    session: SharedSession,
-    media: SharedMediaHub,
-    app: tauri::AppHandle,
+    context: HostContext,
     mut shutdown: oneshot::Receiver<()>,
 ) {
     loop {
@@ -85,12 +83,7 @@ async fn run_server(
                     if log_dedup(&format!("conn:{ip}")) {
                         log::info!("Signaling client connected from {address}");
                     }
-                    tauri::async_runtime::spawn(handle_client(
-                        stream,
-                        Arc::clone(&session),
-                        Arc::clone(&media),
-                        app.clone(),
-                    ));
+                    tauri::async_runtime::spawn(handle_client(stream, context.clone()));
                 }
             }
             _ = &mut shutdown => break,
@@ -98,108 +91,120 @@ async fn run_server(
     }
 }
 
-async fn handle_client(
-    stream: TcpStream,
-    session: SharedSession,
-    media: SharedMediaHub,
-    app: tauri::AppHandle,
-) {
+async fn handle_client(stream: TcpStream, context: HostContext) {
     let mut peek = [0_u8; 512];
     if let Ok(read) = stream.peek(&mut peek).await {
         if web_client::looks_like_http_client(&peek[..read]) {
             if log_dedup("http:assets") {
                 log::info!("Signaling serving HTTP web client assets");
             }
-            web_client::serve(stream, app.clone()).await;
+            web_client::serve(stream, context.app).await;
             return;
         }
     }
 
-    let peer_address = stream.peer_addr().ok();
-    let accepted = tokio_tungstenite::accept_async(stream).await;
-
-    let Ok(mut socket) = accepted else {
-        if let Err(error) = accepted {
+    let mut socket = match tokio_tungstenite::accept_async(stream).await {
+        Ok(socket) => socket,
+        Err(error) => {
             log::warn!("Signaling websocket handshake failed: {error}");
-            push_session_event(
-                &session,
-                &app,
-                "warn",
-                &format!("Signaling handshake failed: {error}"),
-            );
+            return;
         }
+    };
+    let route = SignalRoute::Lan(NEXT_SOCKET.fetch_add(1, Ordering::Relaxed));
+    let mut device_id = None;
+    let left_on_purpose = match serve_receiver(&mut socket, &context, route, &mut device_id).await {
+        Ok(left_on_purpose) => left_on_purpose,
+        Err(error) => {
+            log::warn!("Signaling client dropped: {error}");
+            false
+        }
+    };
+    let Some(device_id) = device_id else {
         return;
     };
-    push_session_event(
-        &session,
-        &app,
-        "info",
-        "Signaling WebSocket client connected",
-    );
-    let mut device_id: Option<String> = None;
-    let mut last_state: Option<DeviceConnectionState> = None;
-    let mut media_signals: Option<mpsc::UnboundedReceiver<MediaSignal>> = None;
-    let mut approval_check = time::interval(Duration::from_millis(400));
+    // Audio does not need this socket, so only a real goodbye or dead audio ends the device.
+    if left_on_purpose || !context.media.has_live_peer(&device_id).await {
+        receiver_lost(&context, route, &device_id).await;
+    }
+}
 
+/// Returns whether the receiver said goodbye. `device_id` is set once it asks to join and then
+/// stays the only identity this socket can act for.
+async fn serve_receiver(
+    socket: &mut WebSocketStream<TcpStream>,
+    context: &HostContext,
+    route: SignalRoute,
+    device_id: &mut Option<String>,
+) -> Result<bool, String> {
+    let mut changes = context
+        .session
+        .lock()
+        .map_err(|error| error.to_string())?
+        .device_changes();
+    let (candidates, mut new_candidates) = mpsc::unbounded_channel::<IceCandidateMessage>();
+    let mut told = Told::Nothing;
     loop {
         tokio::select! {
-            Some(message_result) = socket.next() => {
-                let Ok(message) = message_result else {
-                    if let Err(error) = message_result {
-                        log::warn!("Signaling client socket closed with error: {error}");
-                    }
-                    break;
-                };
-                if !handle_client_message(message, &mut socket, &session, &media, &app, &mut device_id).await {
-                    break;
-                }
+            changed = changes.changed() => changed.map_err(|error| error.to_string())?,
+            Some(candidate) = new_candidates.recv() => {
+                send_json(socket, &SignalServerMessage::HostIceCandidate { candidate }).await?;
+                continue;
             }
-            _ = approval_check.tick(), if device_id.is_some() => {
-                let Some(active_device_id) = device_id.clone() else {
+            message = socket.next() => {
+                let text = match message {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Close(frame))) => {
+                        return Ok(frame.is_none_or(|frame| {
+                            matches!(frame.code, CloseCode::Normal | CloseCode::Away | CloseCode::Status)
+                        }));
+                    }
+                    Some(Ok(_)) => continue,
+                    Some(Err(error)) => return Err(error.to_string()),
+                    None => return Err("socket closed without a goodbye".to_string()),
+                };
+                let message = match serde_json::from_str::<SignalClientMessage>(&text) {
+                    Ok(message) => message,
+                    Err(error) => {
+                        log::warn!("Ignored a receiver message: {error}");
+                        continue;
+                    }
+                };
+                if let SignalClientMessage::JoinRequest { request } = &message {
+                    device_id.get_or_insert_with(|| request.device_id.clone());
+                    told = Told::Nothing;
+                }
+                let Some(device_id) = device_id.as_deref() else {
+                    log::warn!("Ignored a message from a receiver that has not joined");
                     continue;
                 };
-                match send_permission_update(
-                    &active_device_id,
-                    &session,
-                    &media,
-                    &mut socket,
-                    &mut last_state,
-                ).await {
-                    Ok(Some(signals)) => media_signals = Some(signals),
+                match answer_message(context, route, device_id, message).await {
+                    Ok(Some(response)) => send_json(socket, &response).await?,
                     Ok(None) => {}
-                    Err(error) => {
-                        log::warn!("Signaling permission update failed: {error}");
-                        break;
-                    }
-                }
-                if let Err(error) = forward_media_signals(&mut socket, &mut media_signals).await {
-                    log::warn!("Signaling media signal forwarding failed: {error}");
-                    break;
-                }
-                if last_state.as_ref() == Some(&DeviceConnectionState::Disconnected) {
-                    break;
+                    Err(error) => log::warn!("Receiver {device_id}: {error}"),
                 }
             }
         }
-    }
-
-    if let Some(peer_address) = peer_address {
-        log::info!("Signaling client disconnected from {peer_address}");
-        push_session_event(
-            &session,
-            &app,
-            "info",
-            &format!("Signaling client disconnected: {peer_address}"),
-        );
-    }
-    if let Some(device_id) = device_id {
-        let session = match session.lock() {
-            Ok(mut store) => store.mark_device_disconnected(&device_id),
-            Err(error) => {
-                log::warn!("Mark disconnected failed: {error}");
-                return;
-            }
+        let Some(device_id) = device_id.as_deref() else {
+            continue;
         };
-        emit_room_session(&app, session);
+        match updates_for(context, route, device_id, &mut told, &[], &candidates).await {
+            Ok(updates) => {
+                for update in &updates {
+                    send_json(socket, update).await?;
+                }
+            }
+            Err(error) => report_failure(context, device_id, &error),
+        }
     }
+}
+
+async fn send_json(
+    socket: &mut WebSocketStream<TcpStream>,
+    message: &SignalServerMessage,
+) -> Result<(), String> {
+    let json = serde_json::to_string(message).map_err(|error| error.to_string())?;
+    socket
+        .send(Message::Text(json.into()))
+        .await
+        .map_err(|error| error.to_string())
 }

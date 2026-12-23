@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use tokio::sync::watch;
 
 use crate::domain::{
     ConnectionPath, DevEvent, DevMetric, Device, DeviceConnectionState, HostedPairingDetails,
@@ -8,10 +11,21 @@ use crate::domain::{
 
 const MAX_SESSION_EVENTS: usize = 200;
 
+/// One signaling connection to the desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignalRoute {
+    Online,
+    Lan(u64),
+}
+
 #[derive(Debug)]
 pub struct SessionStore {
     session: RoomSession,
     pairing_payload: Option<QrPairingPayload>,
+    device_changes: watch::Sender<()>,
+    /// Receivers try LAN and online together and close the spare, so only the connection a
+    /// device last joined through may speak for it.
+    routes: HashMap<String, SignalRoute>,
 }
 
 impl Default for SessionStore {
@@ -19,6 +33,8 @@ impl Default for SessionStore {
         Self {
             session: empty_session(),
             pairing_payload: None,
+            device_changes: watch::Sender::new(()),
+            routes: HashMap::new(),
         }
     }
 }
@@ -26,6 +42,19 @@ impl Default for SessionStore {
 impl SessionStore {
     pub fn snapshot(&self) -> RoomSession {
         self.session.clone()
+    }
+
+    /// Wakes signaling as soon as any device changes, instead of on a polling tick.
+    pub fn device_changes(&self) -> watch::Receiver<()> {
+        self.device_changes.subscribe()
+    }
+
+    pub fn join_through(&mut self, device_id: &str, route: SignalRoute) {
+        self.routes.insert(device_id.to_string(), route);
+    }
+
+    pub fn speaks_for(&self, device_id: &str, route: SignalRoute) -> bool {
+        self.routes.get(device_id) == Some(&route)
     }
 
     pub fn start_stream(
@@ -37,6 +66,7 @@ impl SessionStore {
         let room_id = format!("room-{}", uuid::Uuid::new_v4());
         let token = uuid::Uuid::new_v4().to_string();
 
+        self.routes.clear();
         self.session = RoomSession {
             status: StreamStatus::Running,
             room_id: Some(room_id.clone()),
@@ -65,6 +95,7 @@ impl SessionStore {
     pub fn stop_stream(&mut self) -> RoomSession {
         self.session = empty_session();
         self.pairing_payload = None;
+        self.device_changes.send_replace(());
         self.snapshot()
     }
 
@@ -111,16 +142,10 @@ impl SessionStore {
             return Err("Device is blocked until the desktop unblocks it.".to_string());
         }
 
-        if let Some(device) = self
-            .session
-            .devices
-            .iter()
-            .find(|device| device.device_id == request.device_id)
-        {
-            if matches!(
-                device.state,
-                DeviceConnectionState::Disconnected | DeviceConnectionState::Failed
-            ) {
+        if let Some(state) = self.device_state(&request.device_id) {
+            let keeps_audio =
+                state == DeviceConnectionState::Connected && request.resume == Some(true);
+            if state != DeviceConnectionState::Pending && !keeps_audio {
                 self.update_device(&request.device_id, |device| {
                     device.device_name = receiver_name(request.device_name);
                     device.join_method = request.method;
@@ -130,12 +155,8 @@ impl SessionStore {
                     device.ice_state = "checking".to_string();
                     device.connection_path = None;
                 });
-                self.session
-                    .events
-                    .push(event("info", "Device reconnecting"));
-                return Ok(self.snapshot());
+                self.push_limited_event("info", "Device reconnecting");
             }
-
             return Ok(self.snapshot());
         }
 
@@ -150,6 +171,7 @@ impl SessionStore {
             ice_state: "waiting".to_string(),
             connection_path: None,
         });
+        self.device_changes.send_replace(());
         self.session
             .events
             .push(event("info", "Join request received"));
@@ -166,6 +188,7 @@ impl SessionStore {
             device_id: format!("dev-{}", now_string()),
             device_name,
             method,
+            resume: None,
         })
     }
 
@@ -192,26 +215,39 @@ impl SessionStore {
         self.snapshot()
     }
 
-    pub fn mark_device_connected(&mut self, device_id: String) -> RoomSession {
-        self.update_device(&device_id, |device| {
-            device.state = DeviceConnectionState::Connected;
-            device.connected_at = Some(now_string());
-            device.web_rtc_state = "connected".to_string();
-            device.ice_state = "connected".to_string();
-        });
-        self.session.events.push(event("info", "Device connected"));
+    /// Media connected. Only the desktop's approval may move a device out of pending or denied.
+    pub fn mark_device_connected(&mut self, device_id: &str) -> RoomSession {
+        if self.device_state(device_id) == Some(DeviceConnectionState::Connecting) {
+            self.update_device(device_id, |device| {
+                device.state = DeviceConnectionState::Connected;
+                device.connected_at = Some(now_string());
+                device.web_rtc_state = "connected".to_string();
+                device.ice_state = "connected".to_string();
+            });
+            self.push_limited_event("info", "Device connected");
+        }
         self.snapshot()
     }
 
+    /// A dropped connection keeps an earlier approval, and never creates one.
     pub fn mark_device_disconnected(&mut self, device_id: &str) -> RoomSession {
-        self.update_device(device_id, |device| {
-            device.state = DeviceConnectionState::Disconnected;
-            device.connected_at = None;
-            device.web_rtc_state = "closed".to_string();
-            device.ice_state = "closed".to_string();
-            device.connection_path = None;
-        });
-        self.push_limited_event("warn", "Device connection lost");
+        match self.device_state(device_id) {
+            Some(DeviceConnectionState::Pending) => {
+                self.forget_device(device_id);
+                self.push_limited_event("info", "Join request withdrawn");
+            }
+            Some(DeviceConnectionState::Connecting | DeviceConnectionState::Connected) => {
+                self.update_device(device_id, |device| {
+                    device.state = DeviceConnectionState::Disconnected;
+                    device.connected_at = None;
+                    device.web_rtc_state = "closed".to_string();
+                    device.ice_state = "closed".to_string();
+                    device.connection_path = None;
+                });
+                self.push_limited_event("warn", "Device connection lost");
+            }
+            _ => {}
+        }
         self.snapshot()
     }
 
@@ -227,17 +263,13 @@ impl SessionStore {
     }
 
     pub fn unblock_device(&mut self, device_id: String) -> RoomSession {
-        self.session
-            .devices
-            .retain(|device| device.device_id != device_id);
+        self.forget_device(&device_id);
         self.session.events.push(event("info", "Device unblocked"));
         self.snapshot()
     }
 
     pub fn disconnect_device(&mut self, device_id: String) -> RoomSession {
-        self.session
-            .devices
-            .retain(|device| device.device_id != device_id);
+        self.forget_device(&device_id);
         self.session
             .events
             .push(event("info", "Device disconnected and forgotten"));
@@ -278,6 +310,13 @@ impl SessionStore {
             && matches!(self.session.status, StreamStatus::Running)
     }
 
+    fn forget_device(&mut self, device_id: &str) {
+        self.session
+            .devices
+            .retain(|device| device.device_id != device_id);
+        self.device_changes.send_replace(());
+    }
+
     fn update_device<F>(&mut self, device_id: &str, update: F)
     where
         F: FnOnce(&mut Device),
@@ -289,6 +328,7 @@ impl SessionStore {
             .find(|device| device.device_id == device_id)
         {
             update(device);
+            self.device_changes.send_replace(());
         }
     }
 
@@ -352,11 +392,10 @@ fn receiver_name(name: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::SessionStore;
+    use super::{SessionStore, SignalRoute};
     use crate::domain::{DeviceConnectionState, JoinMethod, JoinRequest};
 
-    #[test]
-    fn transport_disconnect_allows_previously_approved_device_to_reconnect() {
+    fn store_with_request() -> (SessionStore, JoinRequest) {
         let mut store = SessionStore::default();
         store
             .start_stream("127.0.0.1".to_string(), 13_370, None)
@@ -365,23 +404,86 @@ mod tests {
             device_id: "phone-1".to_string(),
             device_name: "Noel phone".to_string(),
             method: JoinMethod::Qr,
+            resume: None,
         };
-
         store
             .submit_join_request(request.clone())
-            .expect("Join should be accepted for approval");
-        store.allow_device(request.device_id.clone());
-        let disconnected = store.mark_device_disconnected(&request.device_id);
+            .expect("Join should wait for approval");
+        (store, request)
+    }
 
-        assert_eq!(disconnected.devices.len(), 1);
-        assert_eq!(
-            disconnected.devices[0].state,
-            DeviceConnectionState::Disconnected
-        );
-
-        let rejoining = store
+    fn rejoin(store: &mut SessionStore, request: JoinRequest) -> Option<DeviceConnectionState> {
+        let device_id = request.device_id.clone();
+        store
             .submit_join_request(request)
-            .expect("A known device should be able to reconnect");
-        assert_eq!(rejoining.devices[0].state, DeviceConnectionState::Connecting);
+            .expect("A known device may ask again");
+        store.device_state(&device_id)
+    }
+
+    #[test]
+    fn approved_device_reconnects_without_asking_again() {
+        let (mut store, request) = store_with_request();
+        store.allow_device(request.device_id.clone());
+        store.mark_device_connected(&request.device_id);
+        store.mark_device_disconnected(&request.device_id);
+        assert_eq!(
+            rejoin(&mut store, request),
+            Some(DeviceConnectionState::Connecting)
+        );
+    }
+
+    #[test]
+    fn unapproved_device_cannot_gain_approval_by_dropping_and_rejoining() {
+        let (mut store, request) = store_with_request();
+        store.mark_device_disconnected(&request.device_id);
+        assert_eq!(
+            rejoin(&mut store, request),
+            Some(DeviceConnectionState::Pending)
+        );
+    }
+
+    #[test]
+    fn closing_a_spare_connection_cannot_speak_for_a_device_that_joined_another_way() {
+        let (mut store, request) = store_with_request();
+        store.join_through(&request.device_id, SignalRoute::Online);
+        store.join_through(&request.device_id, SignalRoute::Lan(1));
+        assert!(!store.speaks_for(&request.device_id, SignalRoute::Online));
+        assert!(!store.speaks_for(&request.device_id, SignalRoute::Lan(2)));
+        assert!(store.speaks_for(&request.device_id, SignalRoute::Lan(1)));
+    }
+
+    #[test]
+    fn denied_device_stays_blocked_after_its_connection_drops() {
+        let (mut store, request) = store_with_request();
+        store.deny_device(request.device_id.clone());
+        store.mark_device_disconnected(&request.device_id);
+        assert!(store.submit_join_request(request).is_err());
+    }
+
+    #[test]
+    fn only_an_approved_device_can_become_connected() {
+        let (mut store, request) = store_with_request();
+        store.mark_device_connected(&request.device_id);
+        assert_eq!(
+            store.device_state(&request.device_id),
+            Some(DeviceConnectionState::Pending)
+        );
+    }
+
+    #[test]
+    fn connected_device_keeps_its_audio_only_when_it_says_it_still_plays() {
+        let (mut store, mut request) = store_with_request();
+        store.allow_device(request.device_id.clone());
+        store.mark_device_connected(&request.device_id);
+        request.resume = Some(true);
+        assert_eq!(
+            rejoin(&mut store, request.clone()),
+            Some(DeviceConnectionState::Connected)
+        );
+        request.resume = None;
+        assert_eq!(
+            rejoin(&mut store, request),
+            Some(DeviceConnectionState::Connecting)
+        );
     }
 }

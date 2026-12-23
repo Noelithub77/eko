@@ -2,19 +2,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use futures_util::SinkExt;
 use serde::Serialize;
 use specta::Type;
-use tokio::net::TcpStream;
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
 
-use crate::domain::{DeviceConnectionState, JoinRequest, SignalClientMessage, SignalServerMessage};
 use crate::session::SessionStore;
-use crate::webrtc_core::media_hub::{MediaSignal, SharedMediaHub};
+use crate::webrtc_core::media_hub::SharedMediaHub;
 
-pub mod hosted_client;
+mod hosted_client;
+mod hosted_room;
 pub use hosted_client::HostedSignaling;
+pub use hosted_room::HostedRoom;
+mod receiver;
 mod local_server;
 pub use local_server::SignalingServer;
 
@@ -23,8 +21,14 @@ pub const ROOM_SESSION_EVENT: &str = "room-session-updated";
 pub const PAIRING_PORT: u16 = 13370;
 
 const LOG_DEDUP_WINDOW_MS: u64 = 5_000;
-const PLAYBACK_JITTER_BUFFER_TARGET_MS: u16 = 40;
-const PLAYBACK_SCHEDULE_LEAD_MS: f64 = 40.0;
+
+/// What every signaling path needs to act on a receiver's behalf.
+#[derive(Clone)]
+struct HostContext {
+    session: SharedSession,
+    media: SharedMediaHub,
+    app: tauri::AppHandle,
+}
 
 fn log_dedup(key: &str) -> bool {
     use std::sync::OnceLock;
@@ -68,230 +72,6 @@ fn push_session_event(session: &SharedSession, app: &tauri::AppHandle, level: &s
     }
 }
 
-async fn handle_client_message(
-    message: Message,
-    socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
-    session: &SharedSession,
-    media: &SharedMediaHub,
-    app: &tauri::AppHandle,
-    device_id: &mut Option<String>,
-) -> bool {
-    let Ok(text) = message.into_text() else {
-        return true;
-    };
-    let parsed = serde_json::from_str::<SignalClientMessage>(&text);
-
-    match parsed {
-        Ok(SignalClientMessage::JoinRequest { request }) => {
-            log::info!(
-                "Signaling JoinRequest from device={} name={}",
-                request.device_id,
-                request.device_name
-            );
-            let response = join_response(session, app, request);
-            if let SignalServerMessage::ApprovalWaiting {
-                device_id: joined_device_id,
-                ..
-            } = &response
-            {
-                *device_id = Some(joined_device_id.clone());
-                log::info!(
-                    "Signaling JoinRequest approved, device={}",
-                    joined_device_id
-                );
-            }
-            if let SignalServerMessage::JoinRejected { reason } = &response {
-                log::warn!("Signaling JoinRequest rejected: {reason}");
-            }
-            send_json(socket, &response).await.is_ok()
-        }
-        Ok(SignalClientMessage::ReceiverReady { device_id }) => {
-            log::info!("Signaling ReceiverReady from {}", device_id);
-            let response = receiver_ready_response(session, app, device_id);
-            send_json(socket, &response).await.is_ok()
-        }
-        Ok(SignalClientMessage::Answer { description }) => {
-            log::info!(
-                "Signaling Answer from {} (sdp len={})",
-                description.device_id,
-                description.sdp.len()
-            );
-            match media.accept_answer(description).await {
-                Ok(()) => {
-                    push_session_event(session, app, "info", "WebRTC answer accepted");
-                    if send_signal_ack(socket).await.is_err() {
-                        return false;
-                    }
-                    send_json(
-                        socket,
-                        &SignalServerMessage::PlaybackSchedule {
-                            play_at_server_ms: next_playback_start_ms(),
-                            jitter_buffer_target_ms: PLAYBACK_JITTER_BUFFER_TARGET_MS,
-                        },
-                    )
-                    .await
-                    .is_ok()
-                }
-                Err(message) => {
-                    log::warn!("Signaling accept_answer failed: {message}");
-                    push_session_event(
-                        session,
-                        app,
-                        "warn",
-                        &format!("WebRTC answer failed: {message}"),
-                    );
-                    send_json(socket, &SignalServerMessage::Error { message })
-                        .await
-                        .is_ok()
-                }
-            }
-        }
-        Ok(SignalClientMessage::IceCandidate { candidate }) => {
-            log::info!("Signaling ICE candidate from {}", candidate.device_id);
-            match media.add_ice_candidate(candidate).await {
-                Ok(()) => send_signal_ack(socket).await.is_ok(),
-                Err(message) => {
-                    log::warn!("Signaling add_ice_candidate failed: {message}");
-                    push_session_event(
-                        session,
-                        app,
-                        "warn",
-                        &format!("ICE candidate failed: {message}"),
-                    );
-                    send_json(socket, &SignalServerMessage::Error { message })
-                        .await
-                        .is_ok()
-                }
-            }
-        }
-        Ok(SignalClientMessage::ClockSyncRequest {
-            request_id,
-            client_sent_at_ms,
-        }) => {
-            let server_received_at_ms = unix_time_ms();
-            let response = SignalServerMessage::ClockSyncResponse {
-                request_id,
-                client_sent_at_ms,
-                server_received_at_ms,
-                server_sent_at_ms: unix_time_ms(),
-            };
-            send_json(socket, &response).await.is_ok()
-        }
-        Ok(SignalClientMessage::UpdateReceiverName {
-            device_id: requested_device_id,
-            name,
-        }) => {
-            let Some(connected_device_id) = device_id.as_deref() else {
-                return send_json(
-                    socket,
-                    &SignalServerMessage::Error {
-                        message: "Receiver must join before updating its name.".to_string(),
-                    },
-                )
-                .await
-                .is_ok();
-            };
-            if connected_device_id != requested_device_id.as_str() {
-                return send_json(
-                    socket,
-                    &SignalServerMessage::Error {
-                        message: "Receiver name update does not match this connection.".to_string(),
-                    },
-                )
-                .await
-                .is_ok();
-            }
-            log::info!(
-                "Signaling UpdateReceiverName from {} -> {}",
-                connected_device_id,
-                name
-            );
-            let session_snapshot = {
-                let Ok(mut store) = session.lock() else {
-                    return false;
-                };
-                store.update_device_name(connected_device_id.to_string(), name)
-            };
-            emit_room_session(app, session_snapshot);
-            send_signal_ack(socket).await.is_ok()
-        }
-        Ok(SignalClientMessage::ProfilerSample { sample }) => {
-            let sample = crate::profiler::with_native_transport(sample, media).await;
-            if let Err(error) = crate::profiler::record_receiver(sample, device_id.as_deref().unwrap_or(""), session) {
-                log::warn!("Live profiler sample ignored: {error}");
-            }
-            true
-        }
-        Ok(SignalClientMessage::Offer { .. }) => send_json(
-            socket,
-            &SignalServerMessage::Error {
-                message: "Receivers should answer the host offer.".to_string(),
-            },
-        )
-        .await
-        .is_ok(),
-        Err(error) => send_json(
-            socket,
-            &SignalServerMessage::Error {
-                message: format!("Invalid signal message: {error}"),
-            },
-        )
-        .await
-        .is_ok(),
-    }
-}
-
-fn join_response(
-    session: &SharedSession,
-    app: &tauri::AppHandle,
-    request: JoinRequest,
-) -> SignalServerMessage {
-    let store_result = session.lock().map_err(|error| error.to_string());
-    let mut store = match store_result {
-        Ok(store) => store,
-        Err(message) => return SignalServerMessage::Error { message },
-    };
-
-    match store.submit_join_request(request.clone()) {
-        Ok(session) => {
-            emit_room_session(app, session.clone());
-            if store.device_state(&request.device_id) == Some(DeviceConnectionState::Connecting) {
-                SignalServerMessage::PermissionChanged {
-                    device_id: request.device_id,
-                    state: DeviceConnectionState::Connecting,
-                    session,
-                }
-            } else {
-                SignalServerMessage::ApprovalWaiting {
-                    device_id: request.device_id,
-                    session,
-                }
-            }
-        }
-        Err(reason) => SignalServerMessage::JoinRejected { reason },
-    }
-}
-
-fn receiver_ready_response(
-    session: &SharedSession,
-    app: &tauri::AppHandle,
-    device_id: String,
-) -> SignalServerMessage {
-    let store_result = session.lock().map_err(|error| error.to_string());
-    let mut store = match store_result {
-        Ok(store) => store,
-        Err(message) => return SignalServerMessage::Error { message },
-    };
-    let session = store.mark_device_connected(device_id.clone());
-    emit_room_session(app, session.clone());
-
-    SignalServerMessage::PermissionChanged {
-        device_id,
-        state: DeviceConnectionState::Connected,
-        session,
-    }
-}
-
 pub fn emit_room_session(app: &tauri::AppHandle, session: crate::domain::RoomSession) {
     use tauri::Emitter;
 
@@ -300,132 +80,9 @@ pub fn emit_room_session(app: &tauri::AppHandle, session: crate::domain::RoomSes
     }
 }
 
-async fn send_permission_update(
-    device_id: &str,
-    session: &SharedSession,
-    media: &SharedMediaHub,
-    socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
-    last_state: &mut Option<DeviceConnectionState>,
-) -> Result<Option<mpsc::UnboundedReceiver<MediaSignal>>, String> {
-    let (update, should_start_media) = {
-        let store = session.lock().map_err(|error| error.to_string())?;
-        match store.device_state(device_id) {
-            Some(state) => {
-                if last_state.as_ref() == Some(&state) {
-                    return Ok(None);
-                }
-                log::info!(
-                    "Signaling device {} state changed to {:?}",
-                    device_id,
-                    state
-                );
-                *last_state = Some(state.clone());
-                let should_start_media = state == DeviceConnectionState::Connecting;
-                (
-                    SignalServerMessage::PermissionChanged {
-                        device_id: device_id.to_string(),
-                        state,
-                        session: store.snapshot(),
-                    },
-                    should_start_media,
-                )
-            }
-            None => {
-                if last_state.as_ref() == Some(&DeviceConnectionState::Disconnected) {
-                    return Ok(None);
-                }
-                *last_state = Some(DeviceConnectionState::Disconnected);
-                (
-                    SignalServerMessage::PermissionChanged {
-                        device_id: device_id.to_string(),
-                        state: DeviceConnectionState::Disconnected,
-                        session: store.snapshot(),
-                    },
-                    false,
-                )
-            }
-        }
-    };
-
-    send_json(socket, &update).await?;
-    if should_start_media {
-        let offer = media.create_sender_offer(device_id.to_string(), &[]).await?;
-        send_json(
-            socket,
-            &SignalServerMessage::WebRtcReady {
-                device_id: device_id.to_string(),
-            },
-        )
-        .await?;
-        send_json(
-            socket,
-            &SignalServerMessage::HostOffer {
-                description: offer.description,
-            },
-        )
-        .await?;
-        send_json(
-            socket,
-            &SignalServerMessage::AudioReady {
-                device_id: device_id.to_string(),
-            },
-        )
-        .await?;
-        return Ok(Some(offer.signals));
-    }
-
-    Ok(None)
-}
-
-async fn forward_media_signals(
-    socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
-    signals: &mut Option<mpsc::UnboundedReceiver<MediaSignal>>,
-) -> Result<(), String> {
-    let Some(signals) = signals else {
-        return Ok(());
-    };
-
-    while let Ok(signal) = signals.try_recv() {
-        match signal {
-            MediaSignal::IceCandidate(candidate) => {
-                send_json(socket, &SignalServerMessage::HostIceCandidate { candidate }).await?;
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn next_playback_start_ms() -> f64 {
-    unix_time_ms() + PLAYBACK_SCHEDULE_LEAD_MS
-}
-
 fn unix_time_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs_f64() * 1_000.0)
         .unwrap_or(0.0)
-}
-
-async fn send_signal_ack(
-    socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
-) -> Result<(), String> {
-    send_json(
-        socket,
-        &SignalServerMessage::SignalAck {
-            message: "Signal received".to_string(),
-        },
-    )
-    .await
-}
-
-async fn send_json(
-    socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
-    message: &SignalServerMessage,
-) -> Result<(), String> {
-    let json = serde_json::to_string(message).map_err(|error| error.to_string())?;
-    socket
-        .send(Message::Text(json.into()))
-        .await
-        .map_err(|error| error.to_string())
 }

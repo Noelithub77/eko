@@ -7,6 +7,8 @@ use tauri::{AppHandle, Emitter};
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 // Re-emit when the reported position drifts this far from the local clock (a seek).
 const SEEK_THRESHOLD_MS: f64 = 1500.0;
+/// Browsers report live streams as almost endless tracks. They have no length to show.
+const LONGEST_TRACK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 // Bus name of the player we last followed, so a paused player stays selected.
@@ -168,7 +170,10 @@ fn build_state(player: &mpris::Player) -> MediaState {
     let metadata = player.get_metadata().ok();
     let playback_status = player.get_playback_status().ok();
     let position = player.get_position().ok();
-    let duration = metadata.as_ref().and_then(|m| m.length());
+    let duration = metadata
+        .as_ref()
+        .and_then(|m| m.length())
+        .filter(|length| *length < LONGEST_TRACK);
 
     MediaState {
         title: metadata
