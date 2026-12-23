@@ -35,12 +35,14 @@ export function AudioWaveVisualizer({ stream, levels, isPlaying, className }: Au
       analyser.smoothingTimeConstant = 0.85;
       source = audioContext.createMediaStreamSource(stream);
       source.connect(analyser);
-      void audioContext.resume().catch(() => {});
     }
 
+    // The waveform is only drawn on screen, so its audio graph sleeps with the page.
     const resume = () => {
-      if (audioContext?.state === "suspended") void audioContext.resume().catch(() => {});
+      const change = document.hidden ? audioContext?.suspend() : audioContext?.resume();
+      void change?.catch(() => {});
     };
+    resume();
     window.addEventListener("pointerdown", resume);
     window.addEventListener("keydown", resume);
     window.addEventListener("pageshow", resume);

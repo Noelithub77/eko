@@ -1,152 +1,172 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openReceiver, realAudio, startFakeDesktop } from "./fake-desktop";
 
-async function mount(page: Page, mode: "hook" | "app" = "hook") {
-  const payload = mode === "app" ? `#payload=${Buffer.from(JSON.stringify({ version: 1, local: { host: "127.0.0.1", port: 44009 } })).toString("base64url")}` : "";
-  await page.goto(`/@fs/${process.cwd()}/tests/desktop/playback-fixture.html?mode=${mode}${payload}`);
+type PhoneWindow = Window & { backgroundLoop?: HTMLAudioElement };
+
+test.use(realAudio);
+
+/** Lets a test play the phone: pausing the silent loop is what a call or screen policy does. */
+async function exposeBackgroundLoop(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const Native = window.Audio;
+    window.Audio = class extends Native {
+      constructor(source?: string) {
+        super(source);
+        (window as PhoneWindow).backgroundLoop = this;
+      }
+    };
+  });
 }
 
-test("hidden playback, interruptions and user pause use separate intent", async ({ page }) => {
-  await page.clock.install();
-  await mount(page);
-  await expect(page.locator("output")).toContainText('"playing":true');
-  await page.evaluate(() => {
-    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
-  await page.clock.runFor(5_000);
-  await expect(page.locator("output")).toContainText('"plays":0');
-  await expect(page.locator("output")).toContainText('"playing":true');
-  await page.getByText("Simulate interruption").click();
-  await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await expect(page.locator("output")).toContainText('"plays":1');
-  await page.getByText("User pause", { exact: true }).click();
-  await page.evaluate(() => {
-    document.dispatchEvent(new Event("resume"));
-    window.dispatchEvent(new Event("pageshow"));
-  });
-  await page.clock.runFor(15_000);
-  await expect(page.locator("output")).toContainText('"plays":1');
-  await expect(page.locator("output")).toContainText('"playing":false');
+const phonePauses = (page: Page) => page.evaluate(() => (window as PhoneWindow).backgroundLoop?.pause());
+const phoneResumes = (page: Page) => page.evaluate(() => (window as PhoneWindow).backgroundLoop?.play());
+const loopIsPlaying = (page: Page) => page.evaluate(() => (window as PhoneWindow).backgroundLoop?.paused === false);
+
+const audio = (page: Page) => page.evaluate(() => {
+  const element = document.querySelector("audio");
+  const stream = element?.srcObject instanceof MediaStream ? element.srcObject : null;
+  return {
+    trackId: stream?.getAudioTracks()[0]?.id ?? null,
+    audible: Boolean(element && !element.paused && !element.muted),
+    time: element?.currentTime ?? 0,
+  };
 });
 
-test("partial media APIs cannot break connection or background recovery", async ({ page }) => {
+async function listen(page: Page) {
+  await exposeBackgroundLoop(page);
+  const desktop = await startFakeDesktop(page);
+  await openReceiver(page);
+  await page.getByRole("button", { name: "Ask desktop" }).click();
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeEnabled({ timeout: 10_000 });
+  await expect.poll(async () => (await audio(page)).time).toBeGreaterThan(0);
+  return desktop;
+}
+
+test("losing signaling never interrupts the audio", async ({ page }) => {
+  const desktop = await listen(page);
+  const before = await audio(page);
+  await desktop.dropSignaling();
+  await expect.poll(() => desktop.joins.length).toBe(2);
+  expect(desktop.joins.map((join) => join.resume)).toEqual([false, true]);
+  await expect.poll(async () => (await audio(page)).time).toBeGreaterThan(before.time + 0.5);
+  expect(await audio(page)).toMatchObject({ trackId: before.trackId, audible: true });
+  await expect(page.getByText("Reconnecting")).toHaveCount(0);
+});
+
+test("losing the audio path brings new audio without a tap", async ({ page }) => {
+  test.setTimeout(45_000);
+  const desktop = await listen(page);
+  const before = await audio(page);
+  await desktop.dropAudio();
+  await expect.poll(() => desktop.joins.length, { timeout: 20_000 }).toBe(2);
+  expect(desktop.joins[1]?.resume).toBe(false);
+  await expect.poll(async () => (await audio(page)).trackId, { timeout: 10_000 }).not.toBe(before.trackId);
+  await expect.poll(async () => (await audio(page)).audible).toBe(true);
+  expect(await loopIsPlaying(page)).toBe(true);
+});
+
+test("a phone interruption silences the stream until the phone gives audio back", async ({ page }) => {
+  await listen(page);
+  expect(await loopIsPlaying(page)).toBe(true);
+  await phonePauses(page);
+  await expect.poll(async () => (await audio(page)).audible).toBe(false);
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled();
+  await phoneResumes(page);
+  await expect.poll(async () => (await audio(page)).audible).toBe(true);
+});
+
+test("waking up never overrides a pause the user chose", async ({ page }) => {
+  const desktop = await listen(page);
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await desktop.dropAudio();
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("resume"));
+    window.dispatchEvent(new Event("online"));
+  });
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled();
+  expect(await audio(page)).toMatchObject({ audible: false });
+  expect(await loopIsPlaying(page)).toBe(false);
+});
+
+test("waking up replaces an attempt that stalled while the phone slept", async ({ page }) => {
+  await exposeBackgroundLoop(page);
+  const desktop = await startFakeDesktop(page);
+  desktop.offers.withhold = true;
+  await openReceiver(page);
+  await page.getByRole("button", { name: "Ask desktop" }).click();
+  await expect.poll(() => desktop.joins.length).toBe(1);
+  await page.waitForTimeout(3_500);
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeDisabled();
+  desktop.offers.withhold = false;
+  await page.evaluate(() => document.dispatchEvent(new Event("resume")));
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeEnabled({ timeout: 3_000 });
+  expect(desktop.joins).toHaveLength(2);
+});
+
+test("lock-screen controls stay registered while reconnecting", async ({ page }) => {
+  await page.addInitScript(() => {
+    const states: string[] = [];
+    const handlers = new Map<string, MediaSessionActionHandler>();
+    const publish = () => { document.documentElement.dataset.media = JSON.stringify({ states, actions: [...handlers.keys()] }); };
+    Object.defineProperty(navigator, "mediaSession", { value: {
+      metadata: null,
+      set playbackState(value: string) { states.push(value); publish(); },
+      setPositionState() {},
+      setActionHandler(action: string, handler: MediaSessionActionHandler | null) {
+        if (handler) handlers.set(action, handler);
+        else handlers.delete(action);
+        publish();
+      },
+    } });
+    window.addEventListener("lock-screen", (event) => {
+      if (event instanceof CustomEvent) handlers.get(event.detail)?.({ action: event.detail });
+    });
+  });
+  const tap = (action: string) => page.evaluate((detail) => window.dispatchEvent(new CustomEvent("lock-screen", { detail })), action);
+  const media = async (): Promise<{ states: string[]; actions: string[] }> => JSON.parse(await page.locator("html").getAttribute("data-media") ?? "{}");
+  const desktop = await listen(page);
+  const playingFrom = (await media()).states.lastIndexOf("none");
+  await tap("pause");
+  await expect.poll(async () => (await audio(page)).audible).toBe(false);
+  await tap("play");
+  await expect.poll(async () => (await audio(page)).audible).toBe(true);
+  await desktop.dropSignaling();
+  await expect.poll(() => desktop.joins.length).toBe(2);
+  const { states, actions } = await media();
+  expect(states.lastIndexOf("none")).toBe(playingFrom);
+  expect(actions).toEqual(["play", "pause", "stop"]);
+  await tap("stop");
+  await expect(page.getByRole("button", { name: "Ask desktop" })).toBeVisible();
+});
+
+test("partial media APIs cannot break playback", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "audioSession", { value: { set type(_value: string) { throw new Error("unsupported"); } } });
     Object.defineProperty(window, "MediaMetadata", { value: undefined });
   });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await mount(page);
-  await expect(page.locator("output")).toContainText('"playing":true');
+  await listen(page);
   await page.evaluate(() => document.dispatchEvent(new Event("resume")));
-  await expect(page.locator("output")).toContainText('"recoveries":1');
+  expect(await audio(page)).toMatchObject({ audible: true });
   expect(errors).toEqual([]);
 });
 
-test("background reconnect repeats after failed attempts and stops on desktop rejection", async ({ page }) => {
+test("a hidden page keeps asking until the desktop answers, then respects a rejection", async ({ page }) => {
   await page.clock.install();
   let attempts = 0;
   await page.routeWebSocket("ws://127.0.0.1:44009/eko", (socket) => {
     attempts += 1;
-    if (attempts < 3) socket.close();
+    if (attempts < 3) void socket.close();
     else socket.onMessage((message) => {
-      const data: unknown = JSON.parse(String(message));
-      if (typeof data === "object" && data !== null && "kind" in data && data.kind === "joinRequest") {
-        socket.send(JSON.stringify({ kind: "joinRejected", reason: "Fixture denied" }));
-      }
+      if (String(message).includes('"joinRequest"')) socket.send(JSON.stringify({ kind: "joinRejected", reason: "Fixture denied" }));
     });
   });
-  await mount(page, "app");
+  await openReceiver(page);
   await page.getByRole("button", { name: "Ask desktop" }).click();
-  await expect.poll(() => attempts).toBe(1);
   await page.evaluate(() => Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" }));
-  await page.clock.runFor(5_000);
-  await expect.poll(() => attempts).toBe(2);
-  await page.clock.runFor(15_000);
-  await expect.poll(() => attempts).toBe(3);
+  for (let step = 0; step < 10 && attempts < 3; step += 1) await page.clock.runFor(1_000);
   await expect(page.getByText(/desktop rejected this receiver/)).toBeVisible();
   await page.clock.runFor(60_000);
   expect(attempts).toBe(3);
-});
-
-test("lock-screen actions stay registered across pause and stop updates", async ({ page }) => {
-  await page.addInitScript(() => {
-    const handlers = new Map<string, MediaSessionActionHandler>();
-    let registrations = 0;
-    let noneStates = 0;
-    Object.defineProperty(navigator, "mediaSession", { value: {
-      metadata: null,
-      set playbackState(value: string) {
-        if (value === "none") noneStates += 1;
-        document.documentElement.dataset.noneStates = String(noneStates);
-      },
-      setActionHandler(action: string, handler: MediaSessionActionHandler | null) {
-        if (handler) { handlers.set(action, handler); registrations += 1; }
-        else handlers.delete(action);
-        document.documentElement.dataset.registrations = String(registrations);
-      },
-    } });
-    window.addEventListener("fixture-media-action", (event) => {
-      if (!(event instanceof CustomEvent)) return;
-      if (event.detail === "pause" || event.detail === "play" || event.detail === "stop") handlers.get(event.detail)?.({ action: event.detail });
-    });
-  });
-  await mount(page);
-  await expect(page.locator("output")).toContainText('"playing":true');
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixture-media-action", { detail: "pause" })));
-  await expect(page.locator("output")).toContainText('"playing":false');
-  await expect(page.locator("html")).toHaveAttribute("data-registrations", "3");
-  await expect(page.locator("html")).toHaveAttribute("data-none-states", "0");
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixture-media-action", { detail: "stop" })));
-  await expect(page.locator("output")).toContainText('"connected":false');
-});
-
-test("a user pause survives replacement of a broken receiver session", async ({ page }) => {
-  await page.clock.install();
-  await page.addInitScript(() => {
-    const Native = window.RTCPeerConnection;
-    window.RTCPeerConnection = class extends Native {
-      private deliver: () => void;
-      constructor(config?: RTCConfiguration) {
-        super(config);
-        this.deliver = () => {
-          const context = new AudioContext();
-          const stream = context.createMediaStreamDestination().stream;
-          const track = stream.getAudioTracks()[0];
-          const transceiver = this.addTransceiver("audio");
-          this.ontrack?.(new RTCTrackEvent("track", { receiver: transceiver.receiver, transceiver, track, streams: [stream] }));
-        };
-        window.addEventListener("fixture-stream", this.deliver);
-        document.documentElement.dataset.peerCount = String(Number(document.documentElement.dataset.peerCount ?? 0) + 1);
-      }
-      close() {
-        window.removeEventListener("fixture-stream", this.deliver);
-        super.close();
-      }
-    };
-    HTMLMediaElement.prototype.play = async function () { this.dispatchEvent(new Event("playing")); };
-    HTMLMediaElement.prototype.pause = function () { this.dispatchEvent(new Event("pause")); };
-  });
-  let dropConnection = () => {};
-  let attempts = 0;
-  await page.routeWebSocket("ws://127.0.0.1:44009/eko", (socket) => {
-    attempts += 1;
-    dropConnection = () => socket.close();
-  });
-  await mount(page, "app");
-  await page.getByRole("button", { name: "Ask desktop" }).click();
-  await expect.poll(() => attempts).toBe(1);
-  await expect(page.locator("html")).toHaveAttribute("data-peer-count", "1");
-  await page.evaluate(() => window.dispatchEvent(new Event("fixture-stream")));
-  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
-  await page.getByRole("button", { name: "Pause", exact: true }).click();
-  dropConnection();
-  await page.clock.runFor(5_000);
-  await expect.poll(() => attempts).toBe(2);
-  await expect(page.locator("html")).toHaveAttribute("data-peer-count", "2");
-  await page.evaluate(() => window.dispatchEvent(new Event("fixture-stream")));
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled();
-  await expect.poll(() => page.evaluate(() => document.querySelector("audio")?.muted && document.querySelector("audio")?.srcObject instanceof MediaStream)).toBe(true);
-  await page.evaluate(() => document.dispatchEvent(new Event("resume")));
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled();
 });

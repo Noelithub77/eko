@@ -1,58 +1,43 @@
-import { useEffect, useRef, type RefObject } from "react";
-import type { WebNowPlayingState } from "@shared/types/web-now-playing";
+import { useEffect, useRef } from "react";
 import ekoLogoUrl from "../../../../../rust/icons/icon.png";
 
-type PlaybackAction = () => void;
-
 type WebBackgroundPlaybackInput = {
-  audioRef: RefObject<HTMLAudioElement | null>;
-  wantsPlaybackRef: RefObject<boolean>;
-  isConnected: boolean;
+  /** True from the first tap until the user or the desktop ends the session, reconnects included. */
+  isActive: boolean;
   isPlaying: boolean;
-  desktopMedia: WebNowPlayingState | null;
-  onPlay: PlaybackAction;
-  onPause: PlaybackAction;
-  onStop: PlaybackAction;
-  onRecover: PlaybackAction;
+  onPlay: () => void;
+  onPause: () => void;
+  onStop: () => void;
+  onWake: () => void;
 };
 
+/** Lock-screen controls, and a wake-up check for everything a sleeping page may have missed. */
 export function useWebBackgroundPlayback(input: WebBackgroundPlaybackInput): void {
   const latestInputRef = useRef(input);
   useEffect(() => { latestInputRef.current = input; }, [input]);
 
   useEffect(() => {
-    setAudioSessionType(input.isConnected ? "playback" : "auto");
-    return () => setAudioSessionType("auto");
-  }, [input.isConnected]);
-
-  useEffect(() => {
-    const title = input.desktopMedia?.title;
-    document.title = title ? `${title} • eko` : "eko • Web receiver";
-    if (!("mediaSession" in navigator) || typeof MediaMetadata === "undefined") return;
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: title ?? "eko audio stream",
-      artist: input.desktopMedia?.artist ?? "eko",
-      album: input.desktopMedia?.album ?? (input.desktopMedia?.appName ? `From ${input.desktopMedia.appName}` : "Desktop audio relay"),
-      artwork: [{ src: ekoLogoUrl, sizes: "512x512", type: "image/png" }],
-    });
-  }, [input.desktopMedia]);
+    if (!input.isActive) return;
+    setAudioSessionType("playback");
+    showLiveMetadata();
+    return () => {
+      setAudioSessionType("auto");
+      if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
+    };
+  }, [input.isActive]);
 
   useEffect(() => {
     if ("mediaSession" in navigator) {
-      navigator.mediaSession.playbackState = input.isConnected ? input.isPlaying ? "playing" : "paused" : "none";
+      navigator.mediaSession.playbackState = input.isActive ? input.isPlaying ? "playing" : "paused" : "none";
     }
-  }, [input.isConnected, input.isPlaying]);
+  }, [input.isActive, input.isPlaying]);
 
   useEffect(() => {
     setMediaActionHandler("play", () => latestInputRef.current.onPlay());
     setMediaActionHandler("pause", () => latestInputRef.current.onPause());
     setMediaActionHandler("stop", () => latestInputRef.current.onStop());
     return () => {
-      if ("mediaSession" in navigator) {
-        navigator.mediaSession.playbackState = "none";
-        navigator.mediaSession.metadata = null;
-      }
-      document.title = "eko • Web receiver";
+      if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "none";
       setMediaActionHandler("play", null);
       setMediaActionHandler("pause", null);
       setMediaActionHandler("stop", null);
@@ -60,41 +45,40 @@ export function useWebBackgroundPlayback(input: WebBackgroundPlaybackInput): voi
   }, []);
 
   useEffect(() => {
-    const recover = (): void => {
-      const latest = latestInputRef.current;
-      latest.onRecover();
-      // Visibility alone must never pause healthy media or override a user's pause.
-      if (latest.isConnected && latest.wantsPlaybackRef.current && latest.audioRef.current?.paused && !audioSessionInterrupted()) {
-        void latest.audioRef.current.play().catch((error: unknown) => {
-          console.warn("[eko] web audio resume needs a Play gesture:", error);
-        });
-      }
+    const wake = (): void => {
+      if (latestInputRef.current.isActive) latestInputRef.current.onWake();
     };
     const onVisible = (): void => {
-      if (document.visibilityState === "visible") recover();
+      if (document.visibilityState === "visible") wake();
     };
     document.addEventListener("visibilitychange", onVisible);
-    document.addEventListener("resume", recover);
-    window.addEventListener("focus", recover);
-    window.addEventListener("pageshow", recover);
-    window.addEventListener("online", recover);
-    // Timers may be throttled or frozen; lifecycle events also recover immediately.
-    const timer = window.setInterval(() => latestInputRef.current.onRecover(), 5_000);
+    document.addEventListener("resume", wake);
+    window.addEventListener("pageshow", wake);
+    window.addEventListener("online", wake);
     return () => {
-      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
-      document.removeEventListener("resume", recover);
-      window.removeEventListener("focus", recover);
-      window.removeEventListener("pageshow", recover);
-      window.removeEventListener("online", recover);
+      document.removeEventListener("resume", wake);
+      window.removeEventListener("pageshow", wake);
+      window.removeEventListener("online", wake);
     };
   }, []);
 }
 
-function audioSessionInterrupted(): boolean {
-  if (!("audioSession" in navigator)) return false;
-  const session = navigator.audioSession;
-  return typeof session === "object" && session !== null && "state" in session && session.state === "interrupted";
+function showLiveMetadata(): void {
+  if (!("mediaSession" in navigator)) return;
+  if (typeof MediaMetadata !== "undefined") {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: "eko audio stream",
+      artist: "eko",
+      artwork: [{ src: ekoLogoUrl, sizes: "512x512", type: "image/png" }],
+    });
+  }
+  try {
+    // Without this the notification shows the silent loop's progress bar.
+    navigator.mediaSession.setPositionState({ duration: Infinity, playbackRate: 1, position: 0 });
+  } catch {
+    // Live position is optional; playback does not depend on it.
+  }
 }
 
 function setAudioSessionType(type: "auto" | "playback"): void {

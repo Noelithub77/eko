@@ -1,5 +1,4 @@
 import type { SignalClientMessage } from "@shared/bindings/tauri";
-import type { WebNowPlayingState } from "@shared/types/web-now-playing";
 
 const CLOCK_SYNC_SAMPLE_COUNT = 3;
 const CLOCK_SYNC_TIMEOUT_MS = 500;
@@ -19,18 +18,9 @@ export type PlaybackSyncState = {
   serverOffsetMs: number;
   hasServerOffset: boolean;
   pendingClockRequests: Map<string, PendingClockRequest>;
-  pendingStream: MediaStream | null;
+  pendingDelivery: (() => void) | null;
   playAtLocalMs: number | null;
   playbackTimerId: number | null;
-};
-
-export type PlaybackHandlers = {
-  onStatus: (message: string) => void;
-  onError?: (message: string) => void;
-  onConnectionPath?: (path: "direct" | "relay") => void;
-  onStream: (stream: MediaStream) => void;
-  onNowPlaying: (media: WebNowPlayingState | null) => void;
-  onConnectionLost: (retryable: boolean) => void;
 };
 
 type ValidClockSyncResponse = {
@@ -48,7 +38,7 @@ export function createPlaybackSyncState(): PlaybackSyncState {
     serverOffsetMs: 0,
     hasServerOffset: false,
     pendingClockRequests: new Map(),
-    pendingStream: null,
+    pendingDelivery: null,
     playAtLocalMs: null,
     playbackTimerId: null,
   };
@@ -91,10 +81,10 @@ export function resolveClockSample(
   pending.resolve({ offsetMs, roundTripMs });
 }
 
-export function scheduleStreamDelivery(state: PlaybackSyncState, handlers: PlaybackHandlers): void {
-  if (!state.pendingStream) {
-    return;
-  }
+/** Starts a stream at the desktop's shared start time, or shortly after it arrives. */
+export function scheduleStreamDelivery(state: PlaybackSyncState, deliver?: () => void): void {
+  if (deliver) state.pendingDelivery = deliver;
+  if (!state.pendingDelivery) return;
   if (state.playbackTimerId !== null) {
     window.clearTimeout(state.playbackTimerId);
   }
@@ -103,12 +93,10 @@ export function scheduleStreamDelivery(state: PlaybackSyncState, handlers: Playb
       ? FALLBACK_START_DELAY_MS
       : Math.max(0, state.playAtLocalMs - Date.now());
   state.playbackTimerId = window.setTimeout(() => {
-    const stream = state.pendingStream;
-    state.pendingStream = null;
+    const pending = state.pendingDelivery;
+    state.pendingDelivery = null;
     state.playbackTimerId = null;
-    if (stream) {
-      handlers.onStream(stream);
-    }
+    pending?.();
   }, delayMs);
 }
 
@@ -122,25 +110,13 @@ export function clearPlaybackSync(state: PlaybackSyncState): void {
     pending.resolve(null);
   }
   state.pendingClockRequests.clear();
-  state.pendingStream = null;
+  state.pendingDelivery = null;
 }
 
 export function fallbackPlaybackTime(state: PlaybackSyncState, serverTimeMs: number): number {
   return state.hasServerOffset
     ? serverTimeMs - state.serverOffsetMs
     : Date.now() + FALLBACK_START_DELAY_MS;
-}
-
-export function tuneAudioReceivers(peer: RTCPeerConnection, targetMs: number): void {
-  for (const receiver of peer.getReceivers()) {
-    if (receiver.track.kind === "audio" && "jitterBufferTarget" in receiver) {
-      try {
-        receiver.jitterBufferTarget = targetMs;
-      } catch {
-        console.warn("[eko] Browser could not apply the requested audio buffer target");
-      }
-    }
-  }
 }
 
 function measureClock(send: SignalSender, state: PlaybackSyncState): Promise<ClockSample | null> {

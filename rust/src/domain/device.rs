@@ -47,4 +47,7 @@ pub struct JoinRequest {
     pub device_id: String,
     pub device_name: String,
     pub method: JoinMethod,
+    /// The receiver lost only its signaling and its audio still plays.
+    #[specta(optional)]
+    pub resume: Option<bool>,
 }

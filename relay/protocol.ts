@@ -18,6 +18,8 @@ const receiverHelloSchema = z
     role: z.literal("receiver"),
     token: secretSchema,
     deviceId: deviceIdSchema,
+    /** Replaces a dropped socket while audio is still playing, so the host must not reset it. */
+    resume: z.literal(true).optional(),
   })
   .strict();
 

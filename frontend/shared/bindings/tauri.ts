@@ -117,6 +117,8 @@ export type JoinRequest = {
 	deviceId: string,
 	deviceName: string,
 	method: JoinMethod,
+	/**  The receiver lost only its signaling and its audio still plays. */
+	resume?: boolean | null,
 };
 
 export type LocalPairingDetails = {

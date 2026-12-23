@@ -1,4 +1,5 @@
 import type { SignalServerMessage } from "../../frontend/shared/bindings/tauri";
+import { preferLiveMusicOpus } from "../../frontend/shared/utils/opus-answer";
 import { candidateSchema } from "./signals";
 import type { HostSession } from "./session";
 
@@ -53,7 +54,9 @@ export class HostPeers {
   async answer(deviceId: string, sdp: string): Promise<void> {
     const record = this.records.get(deviceId);
     if (!record || !this.valid(deviceId, record) || record.peer.signalingState !== "have-local-offer") return;
-    await Promise.race([record.peer.setRemoteDescription({ type: "answer", sdp }), record.cancelled]);
+    // The answer decides what this browser encodes, and native receivers do not ask for stereo.
+    const answer = preferLiveMusicOpus(sdp);
+    await Promise.race([record.peer.setRemoteDescription({ type: "answer", sdp: answer }), record.cancelled]);
     if (!this.valid(deviceId, record)) return;
     for (const candidate of record.remote.splice(0)) {
       if (!this.valid(deviceId, record)) return;

@@ -6,7 +6,7 @@ import {
 } from "./protocol";
 import { generateTurnCredentials } from "./turn";
 
-const HOST_RECONNECT_GRACE_MS = 60_000;
+const RECONNECT_GRACE_MS = 60_000;
 const MAX_RECEIVERS = 10;
 const MAX_MESSAGE_BYTES = 64 * 1024;
 
@@ -15,6 +15,9 @@ type RoomRecord = {
   hostTokenHash: string;
   joinTokenHash: string;
 };
+
+/** Receivers the host still counts as present, with the time it must be told they left. */
+type Departures = Map<string, number>;
 
 type ConnectionInfo = {
   role: "pending" | "host" | "receiver";
@@ -39,7 +42,7 @@ export class Room extends DurableObject<Env> {
       hostTokenHash,
       joinTokenHash,
     } satisfies RoomRecord);
-    await this.ctx.storage.setAlarm(Date.now() + HOST_RECONNECT_GRACE_MS);
+    await this.ctx.storage.setAlarm(Date.now() + RECONNECT_GRACE_MS);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -120,13 +123,19 @@ export class Room extends DurableObject<Env> {
     await this.route(socket, connection, message);
   }
 
-  async webSocketClose(socket: WebSocket): Promise<void> {
+  async webSocketClose(socket: WebSocket, code: number): Promise<void> {
+    socket.close();
+    if (!(await this.ctx.storage.get<RoomRecord>("room"))) return;
     const connection = this.connection(socket);
     if (connection.role === "host") {
-      await this.ctx.storage.setAlarm(Date.now() + HOST_RECONNECT_GRACE_MS);
+      if (this.openSocket("host")) return;
+      await this.ctx.storage.setAlarm(Date.now() + RECONNECT_GRACE_MS);
       this.broadcast({ type: "hostReconnecting" }, socket);
     } else if (connection.role === "receiver" && connection.deviceId) {
-      this.sendToHost({ type: "peerLeft", deviceId: connection.deviceId });
+      // A newer socket for this device already settled what the host should know.
+      if (this.openSocket("receiver", connection.deviceId)) return;
+      // Audio does not need this socket, so a dropped one gets time to come back.
+      await this.depart(connection.deviceId, leftOnPurpose(code) ? 0 : RECONNECT_GRACE_MS);
     }
   }
 
@@ -135,7 +144,36 @@ export class Room extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    await this.closeRoom("Host did not reconnect");
+    if (this.openSocket("host")) await this.reportDepartures();
+    else await this.closeRoom("Host did not reconnect");
+  }
+
+  private async depart(deviceId: string, graceMs: number): Promise<void> {
+    const departures = await this.departures();
+    departures.set(deviceId, Date.now() + graceMs);
+    await this.ctx.storage.put("departures", departures);
+    if (this.openSocket("host")) await this.reportDepartures();
+  }
+
+  /** Tells the host about every receiver whose time is up. Without a host the alarm closes the room. */
+  private async reportDepartures(): Promise<void> {
+    const departures = await this.departures();
+    for (const [deviceId, deadline] of departures) {
+      if (deadline > Date.now()) continue;
+      departures.delete(deviceId);
+      this.sendTo("host", { type: "peerLeft", deviceId });
+    }
+    if (departures.size === 0) {
+      await this.ctx.storage.delete("departures");
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.ctx.storage.put("departures", departures);
+    await this.ctx.storage.setAlarm(Math.min(...departures.values()));
+  }
+
+  private async departures(): Promise<Departures> {
+    return (await this.ctx.storage.get<Departures>("departures")) ?? new Map();
   }
 
   private async authenticate(
@@ -160,8 +198,8 @@ export class Room extends DurableObject<Env> {
         }
       }
       socket.serializeAttachment({ ...connection, role: "host" } satisfies ConnectionInfo);
-      await this.ctx.storage.deleteAlarm();
       this.send(socket, { type: "ready", role: "host" });
+      await this.reportDepartures();
       this.broadcast({ type: "hostConnected" }, socket);
       return;
     }
@@ -173,23 +211,29 @@ export class Room extends DurableObject<Env> {
       socket.close(1008, "Invalid receiver token");
       return;
     }
-    const receivers = this.ctx
-      .getWebSockets()
-      .filter((candidate) => this.connection(candidate).role === "receiver");
-    if (receivers.length >= MAX_RECEIVERS) {
+    const { deviceId } = message;
+    const others = new Set<string>();
+    const replaced: WebSocket[] = [];
+    for (const candidate of this.ctx.getWebSockets()) {
+      const info = this.connection(candidate);
+      if (info.role !== "receiver" || !info.deviceId || candidate.readyState !== WebSocket.OPEN) continue;
+      if (info.deviceId === deviceId) replaced.push(candidate);
+      else others.add(info.deviceId);
+    }
+    if (others.size >= MAX_RECEIVERS) {
       socket.close(1013, "Room is full");
       return;
     }
-    for (const existing of receivers) {
-      if (this.connection(existing).deviceId === message.deviceId) {
-        existing.close(1000, "Receiver reconnected");
-      }
+    socket.serializeAttachment({ ...connection, role: "receiver", deviceId } satisfies ConnectionInfo);
+    for (const existing of replaced) existing.close(1000, "Receiver reconnected");
+
+    const departures = await this.departures();
+    if (message.resume) {
+      if (departures.delete(deviceId)) await this.ctx.storage.put("departures", departures);
+    } else if (replaced.length > 0 || departures.has(deviceId)) {
+      // It came back without its audio, so the host must reset before this device asks to join.
+      await this.depart(deviceId, 0);
     }
-    socket.serializeAttachment({
-      ...connection,
-      role: "receiver",
-      deviceId: message.deviceId,
-    } satisfies ConnectionInfo);
     this.send(socket, { type: "ready", role: "receiver" });
   }
 
@@ -207,11 +251,11 @@ export class Room extends DurableObject<Env> {
         socket.close(1008, "Host signal required");
         return;
       }
-      this.sendToReceiver(message.deviceId, {
-        type: "signal",
-        deviceId: message.deviceId,
-        payload: message.payload,
-      });
+      this.sendTo(
+        "receiver",
+        { type: "signal", deviceId: message.deviceId, payload: message.payload },
+        message.deviceId,
+      );
       return;
     }
 
@@ -219,7 +263,7 @@ export class Room extends DurableObject<Env> {
       socket.close(1008, "Receiver signal required");
       return;
     }
-    this.sendToHost({ type: "signal", deviceId: connection.deviceId, payload: message.payload });
+    this.sendTo("host", { type: "signal", deviceId: connection.deviceId, payload: message.payload });
   }
 
   private async closeRoom(reason: string): Promise<void> {
@@ -238,34 +282,39 @@ export class Room extends DurableObject<Env> {
     return { role: "pending", clientIp: "unknown" };
   }
 
+  /** Replaced sockets stay listed while they close, and sending to one throws. */
+  private openSocket(role: "host" | "receiver", deviceId?: string): WebSocket | undefined {
+    return this.ctx.getWebSockets().find((socket) => {
+      const info = this.connection(socket);
+      return socket.readyState === WebSocket.OPEN && info.role === role && info.deviceId === deviceId;
+    });
+  }
+
   private send(socket: WebSocket, message: RelayServerMessage): void {
     socket.send(JSON.stringify(message));
   }
 
+  private sendTo(role: "host" | "receiver", message: RelayServerMessage, deviceId?: string): void {
+    const socket = this.openSocket(role, deviceId);
+    if (socket) this.send(socket, message);
+  }
+
   private broadcast(message: RelayServerMessage, excluded?: WebSocket): void {
     for (const socket of this.ctx.getWebSockets()) {
-      if (socket !== excluded && this.connection(socket).role !== "pending") {
+      if (
+        socket !== excluded &&
+        socket.readyState === WebSocket.OPEN &&
+        this.connection(socket).role !== "pending"
+      ) {
         this.send(socket, message);
       }
     }
   }
+}
 
-  private sendToHost(message: RelayServerMessage): void {
-    for (const socket of this.ctx.getWebSockets()) {
-      if (this.connection(socket).role === "host") {
-        this.send(socket, message);
-      }
-    }
-  }
-
-  private sendToReceiver(deviceId: string, message: RelayServerMessage): void {
-    for (const socket of this.ctx.getWebSockets()) {
-      const connection = this.connection(socket);
-      if (connection.role === "receiver" && connection.deviceId === deviceId) {
-        this.send(socket, message);
-      }
-    }
-  }
+/** Close codes a browser or app sends when the listener leaves, unlike a lost network. */
+function leftOnPurpose(code: number): boolean {
+  return code === 1000 || code === 1001 || code === 1005;
 }
 
 function parseMessage(raw: string): RelayClientMessage | null {

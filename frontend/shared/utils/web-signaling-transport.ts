@@ -22,13 +22,15 @@ type AttemptResult =
   | { kind: "success"; transport: SignalTransport }
   | { kind: "failure"; error: string };
 
+/** `keepsMedia` tells the relay this socket replaces a dropped one and audio is still playing. */
 export async function createSignalTransport(
   payload: PairingLinkPayload,
   deviceId: string,
+  keepsMedia: boolean,
 ): Promise<SignalTransport> {
   const localUrl = `ws://${payload.local.host}:${payload.local.port}/eko`;
   if (!payload.hosted) {
-    const transport = await openTransport(localUrl, false, null, deviceId);
+    const transport = await openTransport(localUrl, false, null, deviceId, keepsMedia);
     console.info("[eko] selected local signaling transport");
     return transport;
   }
@@ -40,14 +42,15 @@ export async function createSignalTransport(
       true,
       payload.hosted.joinToken,
       deviceId,
+      keepsMedia,
     );
     console.info("[eko] selected hosted signaling transport");
     return transport;
   }
 
-  const localAttempt = settle(openTransport(localUrl, false, null, deviceId));
+  const localAttempt = settle(openTransport(localUrl, false, null, deviceId, keepsMedia));
   const hostedAttempt = settle(
-    openTransport(payload.hosted.socketUrl, true, payload.hosted.joinToken, deviceId),
+    openTransport(payload.hosted.socketUrl, true, payload.hosted.joinToken, deviceId, keepsMedia),
   );
   const first = await Promise.race([
     localAttempt.then((result) => ({ source: "local" as const, result })),
@@ -96,6 +99,7 @@ function openTransport(
   hosted: boolean,
   joinToken: string | null,
   deviceId: string,
+  keepsMedia: boolean,
 ): Promise<SignalTransport> {
   return new Promise((resolve, reject) => {
     let socket: WebSocket;
@@ -142,6 +146,7 @@ function openTransport(
             role: "receiver",
             token: joinToken,
             deviceId,
+            ...(keepsMedia ? { resume: true } : {}),
           }),
         );
       } catch (error: unknown) {

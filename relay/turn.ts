@@ -1,4 +1,5 @@
-const TURN_CREDENTIAL_TTL_SECONDS = 3_600;
+// Expiry cuts off relayed audio, so this must outlast a long listening session.
+const TURN_CREDENTIAL_TTL_SECONDS = 12 * 3_600;
 const TURN_CREDENTIAL_ENDPOINT =
   "https://rtc.live.cloudflare.com/v1/turn/keys/{keyId}/credentials/generate-ice-servers";
 

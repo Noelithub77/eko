@@ -112,6 +112,7 @@ export async function mediaExperiment({ relayUrl, clientUrl, path, targetMs, sec
     stage = performance.now();
     accepting = true;
     send(deviceId, { kind: "permissionChanged", deviceId, state: "connecting", session: {} });
+    send(deviceId, { kind: "webRtcReady", deviceId });
     await wait(() => signals.find((message) => message.payload?.kind === "receiverReady"), "receiver ready");
     mark("approvalToReceiverReady", stage);
     let sender;
