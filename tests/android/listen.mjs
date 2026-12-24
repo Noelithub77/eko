@@ -11,6 +11,7 @@ import { createHostInbox, createRoom, delay, finishBrowserHost, openSocket, send
  *   node tests/android/listen.mjs path/to/debug.apk
  */
 const APP = "com.allpyq.eko";
+const ACTIVITY = `${APP}/com.codialo.eko.MainActivity`;
 const SCREEN_OFF_MS = 60_000;
 const DELAY_MS = 48;
 const shots = process.env.EKO_SHOTS ?? "test-results/android";
@@ -24,7 +25,7 @@ adb("logcat", "-c");
 // A slow emulator covers the screen with complaints about its own launcher.
 adb("shell", "settings", "put", "global", "hide_error_dialogs", "1");
 adb("shell", "am", "force-stop", APP);
-adb("shell", "am", "start", "-n", `${APP}/com.codialo.eko.MainActivity`);
+adb("shell", "am", "start", "-n", ACTIVITY);
 
 const room = await createRoom(relayUrl);
 const host = await openSocket(room.socketUrl);
@@ -47,6 +48,10 @@ try {
 
   await button("Allow camera").waitFor();
   await shot("1-connect");
+  await button("Privacy").click();
+  await waitForApp(false);
+  adb("shell", "am", "start", "-n", ACTIVITY);
+  await waitForApp(true);
   const pairing = new URLSearchParams({ v: "1", h: "192.168.1.20", p: "13370", r: room.roomId, t: room.joinToken });
   await page.evaluate(showToCamera, qrRows(`${room.clientUrl}#${pairing}`));
   await button("Allow camera").click();
@@ -114,6 +119,16 @@ try {
 
 function adb(...args) {
   return execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+/** Google Play requires the policy link to leave the app for a real page. */
+async function waitForApp(isInFront) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const [resumed] = adb("shell", "dumpsys", "activity", "activities").match(/topResumedActivity=.*/) ?? [""];
+    if (resumed && resumed.includes(APP) === isInFront) return;
+    await delay(500);
+  }
+  throw new Error(isInFront ? "eko did not come back" : "The privacy link opened nothing");
 }
 
 /** Drops what came in so far, so a silent phone cannot pass with an old sample. */
