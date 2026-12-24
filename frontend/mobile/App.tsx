@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Toaster } from "@shared/components/ui/sonner";
+import { cn } from "@shared/lib/utils";
 import type { DiscoveredHost } from "@shared/types/signaling";
 import type { QrPairingPayload } from "@shared/types/stream";
 import { initAppLogging } from "@shared/utils/logger";
@@ -8,7 +9,9 @@ import { StatusScreen } from "./features/connection/StatusScreen";
 import { useNativeReceiver, type Desktop } from "./features/connection/use-native-receiver";
 import { NearbyHosts } from "./features/discovery/NearbyHosts";
 import { hostKey, useNearbyHosts } from "./features/discovery/use-nearby-hosts";
+import { ScanCamera } from "./features/pairing/ScanCamera";
 import { ScanCircle } from "./features/pairing/ScanCircle";
+import { useQrScanner } from "./features/pairing/use-qr-scanner";
 import { ListeningScreen } from "./features/playback/ListeningScreen";
 import { useAppUpdate } from "./features/updates/use-app-update";
 import { MobileLayout } from "./layouts/MobileLayout";
@@ -78,24 +81,32 @@ export default App;
 function ConnectScreen({ onConnect }: { onConnect: (desktop: Desktop) => Promise<void> }) {
   const hosts = useNearbyHosts();
   const update = useAppUpdate();
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const { camera, isWrongCode, allow } = useQrScanner(videoRef, (payload) => {
+    void onConnect({ payload, method: "qr", name: nameOf(hosts, payload) });
+  });
   const isAlone = hosts.length === 0;
+  const isCameraOn = camera === "on";
 
   return (
-    <div className="relative flex w-full flex-1 flex-col items-center justify-center gap-[7dvh]">
+    <div className={cn("relative flex w-full flex-1 flex-col items-center justify-center", isCameraOn ? "gap-[3dvh] pb-14" : "gap-[7dvh]")}>
       <h1 className="sr-only">eko</h1>
       {update.isWaiting ? (
         <button
-          className="absolute top-2 h-11 animate-in rounded-full bg-foreground/10 px-5 text-[15px] font-bold fade-in"
+          className="absolute top-2 z-10 h-11 animate-in rounded-full bg-foreground/10 px-5 text-[15px] font-bold fade-in"
           onClick={update.install}
           type="button"
         >
           Update eko
         </button>
       ) : null}
-      <ScanCircle isCompact={!isAlone} onScanned={(payload) => void onConnect({ payload, method: "qr", name: nameOf(hosts, payload) })} />
+      {isCameraOn
+        ? <ScanCamera isWrongCode={isWrongCode} videoRef={videoRef} />
+        : <ScanCircle isCompact={!isAlone} isRefused={camera === "refused"} onAllow={allow} />}
       {isAlone ? null : (
         <NearbyHosts
           hosts={hosts}
+          isSlim={isCameraOn}
           onSelect={(host) => void onConnect({
             payload: { version: 1, local: { host: host.host, port: host.port }, hosted: null },
             method: "discovery",

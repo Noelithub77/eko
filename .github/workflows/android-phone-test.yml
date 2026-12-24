@@ -14,6 +14,29 @@ permissions:
   contents: read
 
 jobs:
+  screens:
+    name: Types and screens
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:types
+      - run: pnpm exec playwright test tests/desktop/android-receiver.spec.ts
+        env:
+          PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: /usr/bin/google-chrome
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: app-screens
+          path: test-results
+          retention-days: 7
+
   listen:
     name: Scan, allow, listen, screen off
     runs-on: ubuntu-latest

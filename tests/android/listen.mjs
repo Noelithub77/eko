@@ -53,8 +53,13 @@ try {
   adb("shell", "am", "start", "-n", ACTIVITY);
   await waitForApp(true);
   const pairing = new URLSearchParams({ v: "1", h: "192.168.1.20", p: "13370", r: room.roomId, t: room.joinToken });
-  await page.evaluate(showToCamera, qrRows(`${room.clientUrl}#${pairing}`));
+  const code = qrRows(`${room.clientUrl}#${pairing}`);
+  await page.evaluate(showToCamera, damaged(code));
   await button("Allow camera").click();
+  await page.getByRole("heading", { name: "Scan the code", exact: true }).waitFor();
+  await delay(3_000);
+  await shot("1-scan");
+  await page.evaluate(showToCamera, code);
 
   const join = await inbox.waitForSignal("joinRequest");
   const { deviceId } = join;
@@ -101,7 +106,7 @@ try {
   await button("Play").click();
   await button("Pause").waitFor();
   await button("Disconnect").click();
-  await page.getByText("Scan the code on your computer").waitFor();
+  await page.getByRole("heading", { name: "Scan the code", exact: true }).waitFor();
   console.log("paused, played and disconnected");
 
   const crashes = adb("logcat", "-b", "crash", "-d");
@@ -167,29 +172,41 @@ function qrRows(text) {
   return Array.from({ length: matrix.getHeight() }, (_, y) => Array.from({ length: matrix.getWidth() }, (__, x) => matrix.get(x, y)));
 }
 
-/** Runs in the app: the camera now sees the code. */
+/** Looks like a code, but cannot be read. It keeps the scan screen open for its picture. */
+function damaged(rows) {
+  return rows.map((row, y) => row.map((isDark, x) => (y > 14 && y < rows.length - 14 && (x + y) % 2 ? !isDark : isDark)));
+}
+
+/** Runs in the app: the camera sees the computer with the light code eko draws. */
 function showToCamera(rows) {
-  const cell = 8;
+  const isStarted = Boolean(window.ekoCameraRows);
+  window.ekoCameraRows = rows;
+  if (isStarted) return;
   const canvas = document.createElement("canvas");
-  canvas.width = rows[0].length * cell;
-  canvas.height = rows.length * cell;
+  canvas.width = 720;
+  canvas.height = 1280;
   const context = canvas.getContext("2d");
   let frame = 0;
   // A hand never holds still. The scanner can miss one exact picture forever.
   const draw = () => {
     frame += 1;
+    const current = window.ekoCameraRows;
+    const cell = 340 / current.length;
+    const zoom = 0.98 + 0.03 * Math.sin(frame / 5);
     context.resetTransform();
-    context.fillStyle = "white";
+    context.fillStyle = "#34383d";
     context.fillRect(0, 0, canvas.width, canvas.height);
-    const zoom = 0.94 + 0.04 * Math.sin(frame / 5);
-    context.translate(canvas.width / 2, canvas.height / 2);
+    context.translate(360, 500);
     context.rotate(0.03 * Math.sin(frame / 7));
     context.scale(zoom, zoom);
-    context.translate(-canvas.width / 2, -canvas.height / 2);
-    context.fillStyle = "black";
-    for (const [y, row] of rows.entries()) {
+    context.fillStyle = "#8d9196";
+    context.fillRect(-300, 190, 600, 18);
+    context.fillStyle = "#121213";
+    context.fillRect(-270, -190, 540, 380);
+    context.fillStyle = "#f3efec";
+    for (const [y, row] of current.entries()) {
       for (const [x, isDark] of row.entries()) {
-        if (isDark) context.fillRect(x * cell, y * cell, cell, cell);
+        if (isDark) context.fillRect(x * cell - 170, y * cell - 170, cell + 0.3, cell + 0.3);
       }
     }
   };

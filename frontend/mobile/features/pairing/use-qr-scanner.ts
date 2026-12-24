@@ -4,6 +4,10 @@ import type { QrPairingPayload } from "@shared/types/stream";
 import { parseQrPayload } from "@shared/utils/signaling-client";
 import { useIsVisible } from "../../hooks/use-is-visible";
 
+/** Sharp enough to fill the phone, and close to its shape. */
+const CAMERA: MediaStreamConstraints = {
+  video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+};
 const INVERTED_SCAN_MS = 250;
 const INVERTED_SCAN_SIZE = 640;
 /** Android asks once, so later starts can open the camera at once. */
@@ -39,7 +43,7 @@ export function useQrScanner(videoRef: RefObject<HTMLVideoElement | null>, onSca
     };
 
     const starting = reader
-      .decodeFromVideoDevice(undefined, video, (result) => {
+      .decodeFromConstraints(CAMERA, video, (result) => {
         if (result) handleText(result.getText());
       })
       .then((controls) => {

@@ -2,6 +2,14 @@ import { expect, test, type Page } from "@playwright/test";
 
 const fixture = `/@fs/${process.cwd()}/tests/desktop/receiver-fixture.html`;
 
+test.use({
+  permissions: ["camera"],
+  launchOptions: {
+    args: ["--use-fake-device-for-media-stream"],
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  },
+});
+
 async function open(page: Page, hosts = "nomarchy") {
   await page.setViewportSize({ width: 393, height: 852 });
   await page.goto(`${fixture}?hosts=${encodeURIComponent(hosts)}`);
@@ -24,6 +32,17 @@ test("without a computer nearby only the scan shows", async ({ page }) => {
   await expect(page.getByText("Scan the code on your computer")).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-calls", /find_nearby_hosts/);
   await expect(page.getByText("Nearby")).toHaveCount(0);
+});
+
+test("a nearby computer stays in reach while the camera fills the screen", async ({ page }, testInfo) => {
+  await open(page);
+  await page.getByRole("button", { name: "Allow camera" }).click();
+  await expect(page.getByRole("heading", { name: "Scan the code" })).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => page.getByLabel("Camera").evaluate((video) => video instanceof HTMLVideoElement && video.videoWidth)).toBeGreaterThan(0);
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: testInfo.outputPath("camera.png") });
+  await page.getByRole("button", { name: "nomarchy" }).click();
+  await expect(page.getByRole("heading", { name: "Press Allow" })).toBeVisible();
 });
 
 test("a side card comes forward before it can connect", async ({ page }) => {
