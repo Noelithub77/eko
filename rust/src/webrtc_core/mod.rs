@@ -2,7 +2,10 @@ use serde::Serialize;
 use specta::Type;
 
 pub mod candidate_path;
+#[cfg(test)]
+mod loopback;
 pub mod media_hub;
+pub mod repair;
 pub mod reports;
 
 #[derive(Clone, Debug, Serialize, Type)]

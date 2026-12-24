@@ -50,6 +50,17 @@ The request was a full audit, a smaller delay and receivers that keep playing wi
 
 Audit findings, including the approval bypass that this work fixed, and all measurements are in `docs/reports/receiver-audit-2026-12-24.html`.
 
-Considered and left out: audio retransmission and redundancy, stats over a data channel, packet priority marking, an adaptive buffer of our own, a low-latency Wi-Fi lock and Opus loss concealment in the Android app. The last two need a real phone to measure.
+Considered and left out: stats over a data channel, packet priority marking, an adaptive buffer of our own, a low-latency Wi-Fi lock and Opus loss concealment in the Android app. The last two need a real phone to measure.
 
 Release order: deploy the relay and hosted receiver first, then the desktop and Android apps. An old relay refuses `resume`; a new Android app then keeps its audio but cannot rejoin until that audio ends.
+
+## Steadier audio on bad networks, 24 December 2026
+
+Noel asked for a further boost and a more stable delay, with the web receiver and the Chrome extension first.
+
+- **[chosen]** Resend lost packets when the browser asks. The receiver switches it on, so extension hosts gain from a web deploy alone and desktops from their next version. Alternative: send every packet twice (RED), which works for Firefox and long distances too, but nearly doubles the data and so the relay cost.
+- **[chosen]** Swap the handshake roles from the receiver. It also fixes desktops that are already installed. Alternative: patch the `dtls` crate, which only helps after an update.
+- **[chosen]** Give the Android app four seconds from a working path to its first sound, then reconnect. It has webrtc-rs on both ends, so swapping roles cannot help there.
+- **[chosen]** Keep the 40 ms buffer.
+
+Measurements and limits are in `docs/latency.md`. Still open: redundancy for long round trips, only while loss is reported, because it raises relay cost.

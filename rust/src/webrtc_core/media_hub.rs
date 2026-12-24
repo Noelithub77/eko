@@ -142,8 +142,7 @@ impl MediaHub {
             .add_track(Arc::clone(&self.track) as Arc<dyn TrackLocal + Send + Sync>)
             .await
             .map_err(|error| error.to_string())?;
-        // webrtc-rs only handles receiver reports that something reads. This ends with the peer.
-        tauri::async_runtime::spawn(async move { while sender.read_rtcp().await.is_ok() {} });
+        connection::answer_reports(&peer, sender);
         connection::watch_peer(self, &peer, device_id);
 
         let offer = peer

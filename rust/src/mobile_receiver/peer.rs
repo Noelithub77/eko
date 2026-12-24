@@ -32,6 +32,9 @@ const WAVEFORM_INTERVAL: Duration = Duration::from_millis(100);
 const DISCONNECTED_AFTER: Duration = Duration::from_secs(3);
 const FAILED_AFTER: Duration = Duration::from_secs(5);
 const KEEPALIVE: Duration = Duration::from_secs(1);
+/// The desktop sends audio, silence included, as soon as the path works. Without any by then, the
+/// last encryption message got lost, and webrtc-rs never repeats it.
+const FIRST_AUDIO_WAIT: Duration = Duration::from_secs(4);
 
 /// What has become of the audio that one desktop offer started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +164,16 @@ fn watch_path(connection: &Arc<RTCPeerConnection>, report: &Arc<watch::Sender<Au
             match (state, connection) {
                 (RTCIceConnectionState::Connected, Some(connection)) => {
                     log_selected_candidate(&connection, "android-receiver").await;
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(FIRST_AUDIO_WAIT).await;
+                        report.send_if_modified(|audio| {
+                            let stuck = *audio == Audio::Connecting;
+                            if stuck {
+                                *audio = Audio::NoPath;
+                            }
+                            stuck
+                        });
+                    });
                 }
                 (RTCIceConnectionState::Failed, _) => report.send_modify(|audio| {
                     *audio = if *audio == Audio::Live { Audio::Lost } else { Audio::NoPath };

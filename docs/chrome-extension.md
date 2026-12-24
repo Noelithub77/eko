@@ -152,6 +152,12 @@ contributor fork or a pull-request event. Cancellation is disabled for an active
 publishing workflow. The script blocks submission after failed processing or
 validation warnings and never prints access tokens or service-account keys.
 
+### Which changes need an extension release
+
+The extension sends audio itself, but its listeners open the hosted web receiver, so receiver fixes
+reach them with a web deploy. Only "Listen to a host" plays through the receiver bundled in the
+extension and needs a new version.
+
 ### First listing
 
 Eko did not have a Web Store listing when this workflow was added. Noel has since

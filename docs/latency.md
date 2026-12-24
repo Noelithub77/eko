@@ -90,10 +90,31 @@ For browser lifecycle behavior, current primary-source research and physical acc
 4. Prefer working UDP TURN. Keep TCP/TLS fallback for restrictive networks, but TCP head-of-line blocking can grow delay after loss or stalls. Compare actual relay protocol, RTT, buffer and markers; TURN does not imply a fixed one-second delay.
 5. Tune the browser jitter target from measured results. Test 60, 40 and 20 ms. **[chosen]** The balanced default is 40 ms. Keep a balanced target when smaller requests lead to extra concealment, stalls or browser buffer growth. Retain feature detection on browsers that do not expose the tuning API.
 6. Remove unnecessary startup waiting separately from steady playback. The schedule now uses a 40 ms lead instead of a 250 ms lead rounded to a 500 ms grid; the browser fallback also uses 40 ms. Clock alignment or a delayed first play call cannot prove continuous multi-device audio synchronization.
-7. **[chosen]** Send 10 ms Opus packets. In paired local runs they took about 9 ms off the source-to-receiver delay (105.7 to 97.0 ms, 12 runs each, including the same fixed measuring overhead). They double the packet count, and in one simulated run with 1% packet loss the browser concealed more often, so check concealment on lossy networks before going lower.
+7. **[chosen]** Send 10 ms Opus packets. In paired local runs they took about 9 ms off the source-to-receiver delay (105.7 to 97.0 ms, 12 runs each, including the same fixed measuring overhead). They double the packet count, and in one simulated run with 1% packet loss the browser concealed more often, so check concealment on lossy networks before going lower. Resending lost packets (item 11) more than makes up for that.
 8. Inspect CPU stalls, allocations, resampling and callback locks. Measure encoding before reducing quality. Native playback callbacks should avoid waiting on a mutex; request the stream rate that matches decoded PCM. A lock-free ring buffer could further improve real-time behavior, but requires a separate package/implementation choice and device proof.
 9. Test built-in or wired output separately from Bluetooth. Hardware output delay is outside these stats. Optimizing the network cannot remove an earbud's own buffering.
 10. For exact movie synchronization, measure physical screen-to-speaker delay. Delaying video in the player can compensate for residual audio lag when supported; it is a separate product choice, not a hidden relay fix.
+11. **[chosen]** Let browsers ask again for lost packets. `frontend/shared/utils/lossy-network.ts` switches it on from the receiver for every host, and `rust/src/webrtc_core/repair.rs` keeps the packets and answers the round-trip probe. The browser only asks when the replacement can still arrive in time, so it repairs home Wi-Fi and a nearby relay but not a round trip of 60 ms or more.
+12. **[chosen]** Let the host start the encryption handshake. webrtc-rs sends the last handshake message once; if it is lost, both sides wait forever. With the roles swapped the browser sends it, and repeats it.
+
+### Measured on emulated bad links, 24 December 2026
+
+Real receiver code against the real Rust and extension senders on one shared link, 35 to 45 seconds per row. "Gaps" are concealment events per minute.
+
+| Link | Host | Gaps before | Gaps after | Buffer before | Buffer after |
+| --- | --- | --- | --- | --- | --- |
+| Clean, 6 ms round trip (3 runs each) | extension | 0 to 2 | 0 | 51 ms | 51 ms |
+| Clean, 6 ms round trip (3 runs each) | desktop | 0 | 0 to 2 | 39 ms | 40 ms |
+| Bursts of loss, 6 ms round trip | extension | 95 | 2 | 29 ms | 58 ms |
+| Bursts of loss, 6 ms round trip | desktop | 101 | 0 | 28 ms | 54 ms |
+| 1% loss, 40 ms round trip | extension | 68 | 2 | 31 ms | 65 ms |
+| 1% loss, 40 ms round trip | desktop | 66 | 4 | 27 ms | 63 ms |
+
+The browser makes its buffer longer while it repairs, so a lossy link plays without gaps but about 25 to 35 ms later. A clean link pays nothing. Resends added 3% to 12% more data; sending everything twice (RED) repaired as well and added 98%.
+
+At 15% loss the old handshake hung in 3 of 18 attempts and the new one in 0 of 54. Firefox accepts both changes but never asks for resends. An iPhone has not been tested; WebKit on Linux repairs like Chrome does.
+
+A 20 ms buffer target was measured again with resends on. It saves 10 ms on a clean link and costs about ten times the gaps on a jittery one, so 40 ms stays.
 
 ## Agent workflow
 

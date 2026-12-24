@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use webrtc::api::interceptor_registry::configure_rtcp_reports;
 use webrtc::api::media_engine::MediaEngine;
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
@@ -10,10 +11,11 @@ use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::rtp_transceiver::rtp_sender::RTCRtpSender;
 
 use super::MediaHub;
 use crate::webrtc_core::candidate_path::{connection_path_for, log_selected_candidate};
-use crate::webrtc_core::reports::report_registry;
+use crate::webrtc_core::repair::{probe_reply, resend_registry};
 
 /// Browsers hide their LAN address, so the best path to a phone on the same Wi-Fi is one ICE
 /// discovers itself. Its default one second wait for something better is only added delay.
@@ -29,12 +31,29 @@ pub(super) async fn new_peer(ice_servers: &[RTCIceServer]) -> Result<Arc<RTCPeer
     let peer = APIBuilder::new()
         .with_media_engine(media_engine)
         .with_setting_engine(settings)
-        .with_interceptor_registry(report_registry())
+        .with_interceptor_registry(configure_rtcp_reports(resend_registry()))
         .build()
         .new_peer_connection(ice_configuration(ice_servers))
         .await
         .map_err(|error| error.to_string())?;
     Ok(Arc::new(peer))
+}
+
+/// webrtc-rs only handles reports and resend requests that something reads. This ends with the peer.
+pub(super) fn answer_reports(peer: &Arc<RTCPeerConnection>, sender: Arc<RTCRtpSender>) {
+    let weak = Arc::downgrade(peer);
+    tauri::async_runtime::spawn(async move {
+        let encodings = sender.get_parameters().await.encodings;
+        let ssrc = encodings.first().map_or(0, |encoding| encoding.ssrc);
+        while let Ok((packets, _)) = sender.read_rtcp().await {
+            for reply in packets.iter().filter_map(|packet| probe_reply(packet.as_ref(), ssrc)) {
+                let Some(peer) = weak.upgrade() else { return };
+                if let Err(error) = peer.write_rtcp(&[Box::new(reply)]).await {
+                    log::debug!("Could not answer a round-trip probe: {error}");
+                }
+            }
+        }
+    });
 }
 
 /// The media path decides whether a device is connected, not its signaling socket.
