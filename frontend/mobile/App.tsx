@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { Toaster } from "@shared/components/ui/sonner";
 import type { DiscoveredHost } from "@shared/types/signaling";
 import type { QrPairingPayload } from "@shared/types/stream";
@@ -11,6 +12,8 @@ import { ScanCircle } from "./features/pairing/ScanCircle";
 import { ListeningScreen } from "./features/playback/ListeningScreen";
 import { useAppUpdate } from "./features/updates/use-app-update";
 import { MobileLayout } from "./layouts/MobileLayout";
+
+const PRIVACY_URL = "https://github.com/Noelithub77/eko/blob/main/docs/Privacy_Policy.md";
 
 function App() {
   const receiver = useNativeReceiver();
@@ -100,8 +103,19 @@ function ConnectScreen({ onConnect }: { onConnect: (desktop: Desktop) => Promise
           })}
         />
       )}
+      <button
+        className="absolute bottom-0 h-11 px-5 text-[13px] font-semibold text-muted-foreground/70"
+        onClick={() => void openUrl(PRIVACY_URL).catch(logBrowserError)}
+        type="button"
+      >
+        Privacy
+      </button>
     </div>
   );
+}
+
+function logBrowserError(error: unknown) {
+  console.warn("Could not open the privacy policy", error);
 }
 
 /** The code carries no name, but a computer on this Wi-Fi has already said it. */

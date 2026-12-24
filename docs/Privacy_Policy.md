@@ -4,7 +4,7 @@
 
 ## Overview
 
-Eko ("the App") is a local desktop-to-device audio relay application developed by **Codialo**. The App captures computer audio and streams it to approved devices on the same local network.
+Eko ("the App") is a local desktop-to-device audio relay application developed by **Codialo**. The App captures computer audio and streams it to devices you approve.
 
 Eko works without accounts. Local pairing and streaming can work without
 internet access; the hosted browser path uses the Eko Cloudflare Worker for
@@ -22,6 +22,18 @@ Eko **does not collect, store, or transmit any personal information**. This incl
 - No payment or financial information
 - Hosted signaling and TURN providers receive normal connection metadata needed
   to route the session, such as IP address and connection timing
+
+### Connecting a phone or browser
+
+To ask your computer for permission, a phone or browser sends it two things: a
+random ID created when eko is installed, and a name such as the phone's model.
+The computer shows the name so you know what you are allowing.
+
+They go straight to your computer when both are on the same network. Otherwise
+they pass through the Eko Cloudflare Worker over an encrypted connection. The
+Worker keeps the random ID only while the session is open, or for about a minute
+after a device drops, so it can reconnect. The ID is not linked to your identity
+or used for advertising.
 
 ### Analytics & Telemetry
 

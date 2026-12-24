@@ -28,7 +28,7 @@ No account and no ads. eko never records your sound, and the connection is encry
 
 - Foreground service, media playback: keeps the sound playing with the screen off, with media controls.
 - Camera: reads the pairing code. Images stay on the phone.
-- Data safety: no data collected or shared.
+- Data safety: collects "Device or other IDs" for app functionality, required, not shared. The random install ID passes through the Worker, which stores it for up to a minute after a phone drops. The join request on the local network is not encrypted, so "encrypted in transit" is answered no.
 
 ## Release
 
