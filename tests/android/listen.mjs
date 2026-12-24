@@ -59,6 +59,7 @@ try {
   await shot("2-allow");
 
   send({ kind: "permissionChanged", deviceId, state: "connecting", session });
+  send({ kind: "webRtcReady", deviceId });
   await inbox.waitForSignal("receiverReady");
   const hostPage = await browser.newPage();
   await hostPage.exposeFunction("sendEkoHostSignal", send);
