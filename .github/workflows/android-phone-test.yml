@@ -37,6 +37,25 @@ jobs:
           path: test-results
           retention-days: 7
 
+  website:
+    name: Listen on the live website
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EKO_RELAY_URL: https://eko.allpyq.in
+      EKO_CHROMIUM_PATH: /usr/bin/google-chrome
+      PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm relay:smoke:hosted
+      - run: pnpm relay:test:media
+
   listen:
     name: Scan, allow, listen, screen off
     runs-on: ubuntu-latest
