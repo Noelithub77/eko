@@ -1,0 +1,59 @@
+name: Android phone test
+run-name: Listen on Android with build ${{ inputs.build_run }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Platform builds run id that holds the debug APK
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  listen:
+    name: Scan, allow, listen, screen off
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Download the debug APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: |
+          gh run download "$BUILD_RUN" --dir apk
+          mv "$(find apk -name '*.apk' | head -n 1)" eko.apk
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # The Google image runs the arm64 app that phones get.
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          EKO_CHROMIUM_PATH: /usr/bin/google-chrome
+          EKO_SHOTS: shots
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disk-size: 6G
+          disable-animations: false
+          script: node tests/android/listen.mjs eko.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: phone-screens
+          path: shots
+          retention-days: 7

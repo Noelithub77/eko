@@ -1,0 +1,147 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { _android as android, chromium } from "@playwright/test";
+import { createHostInbox, createRoom, delay, finishBrowserHost, openSocket, sendToReceiver, startBrowserHost } from "../../scripts/hosted-test-host.mjs";
+
+/**
+ * Listens on a real Android phone or emulator, from the scan to the disconnect.
+ * Only the camera picture and the computer are stand-ins.
+ *
+ *   node tests/android/listen.mjs path/to/debug.apk
+ */
+const APP = "com.allpyq.eko";
+const SCREEN_OFF_MS = 60_000;
+const DELAY_MS = 48;
+const shots = process.env.EKO_SHOTS ?? "test-results/android";
+const relayUrl = process.env.EKO_RELAY_URL ?? "https://eko.allpyq.in";
+const apk = process.argv[2];
+
+mkdirSync(shots, { recursive: true });
+if (apk) adb("install", "-r", apk);
+adb("shell", "pm", "grant", APP, "android.permission.CAMERA");
+adb("logcat", "-c");
+adb("shell", "am", "force-stop", APP);
+adb("shell", "am", "start", "-n", `${APP}/com.codialo.eko.MainActivity`);
+
+const room = await createRoom(relayUrl);
+const host = await openSocket(room.socketUrl);
+const inbox = createHostInbox(host);
+const browser = await chromium.launch({
+  executablePath: process.env.EKO_CHROMIUM_PATH ?? "/usr/bin/chromium",
+  // The phone cannot look up the names Chromium would hide its addresses behind.
+  args: ["--autoplay-policy=no-user-gesture-required", "--disable-features=WebRtcHideLocalIpsWithMdns"],
+});
+const [device] = await android.devices();
+if (!device) throw new Error("No Android device is connected");
+
+try {
+  host.send(JSON.stringify({ type: "hello", role: "host", token: room.hostToken }));
+  await inbox.waitForControl("ready");
+  const page = await (await device.webView({ pkg: APP })).page();
+  page.setDefaultTimeout(20_000);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const shot = async (name) => { await device.screenshot({ path: `${shots}/${name}.png` }); };
+
+  await button("Allow camera").waitFor();
+  await shot("1-connect");
+  const pairing = new URLSearchParams({ v: "1", h: "192.168.1.20", p: "13370", r: room.roomId, t: room.joinToken });
+  await page.evaluate(showToCamera, qrRows(`${room.clientUrl}#${pairing}`));
+  await button("Allow camera").click();
+
+  const join = await inbox.waitForSignal("joinRequest");
+  const { deviceId } = join;
+  const send = (payload) => sendToReceiver(host, deviceId, payload);
+  console.log("scanned, asked to join as", join.payload.request.deviceName);
+  const session = { status: "running", roomId: room.roomId, token: null, host: null, port: null, lanDiscoveryEnabled: true, devices: [], metrics: [], events: [] };
+  send({ kind: "approvalWaiting", deviceId, session });
+  await page.getByRole("heading", { name: "Press Allow" }).waitFor();
+  await shot("2-allow");
+
+  send({ kind: "permissionChanged", deviceId, state: "connecting", session });
+  await inbox.waitForSignal("receiverReady");
+  const hostPage = await browser.newPage();
+  await hostPage.exposeFunction("sendEkoHostSignal", send);
+  await startBrowserHost(hostPage, deviceId);
+  await finishBrowserHost(hostPage, inbox);
+  await button("Pause").waitFor();
+
+  const first = await newestSample(inbox);
+  if (first.payload.wantsDelay !== true) throw new Error("The phone did not ask for its delay");
+  send({ kind: "receiverDelay", latencyMs: DELAY_MS });
+  await page.getByText(`${DELAY_MS} ms`).waitFor();
+  await shot("3-listening");
+
+  adb("shell", "input", "keyevent", "KEYCODE_SLEEP");
+  const before = await newestSample(inbox);
+  await delay(SCREEN_OFF_MS);
+  const after = await newestSample(inbox);
+  const packets = after.payload.sample.packetsReceived - before.payload.sample.packetsReceived;
+  const seconds = SCREEN_OFF_MS / 1000;
+  console.log(`screen off for ${seconds} s: ${packets} packets, ${after.payload.sample.bufferMs} ms buffered`);
+  // Opus sends 50 packets a second. An emulator may lose some, a stopped app loses all.
+  if (packets < seconds * 25) throw new Error("The sound stopped with the screen off");
+
+  adb("shell", "input", "keyevent", "KEYCODE_WAKEUP");
+  adb("shell", "wm", "dismiss-keyguard");
+  await button("Pause").click();
+  await page.getByText("Paused").waitFor();
+  await shot("4-paused");
+  await button("Play").click();
+  await button("Pause").waitFor();
+  await button("Disconnect").click();
+  await page.getByText("Scan the code on your computer").waitFor();
+  console.log("paused, played and disconnected");
+
+  const crashes = adb("logcat", "-b", "crash", "-d");
+  if (crashes.includes(APP)) throw new Error(`eko crashed:\n${crashes}`);
+  console.log("Android listening test passed");
+} catch (error) {
+  await device.screenshot({ path: `${shots}/failed.png` }).catch(() => undefined);
+  console.error(adb("logcat", "-d", "-t", "4000").split("\n").filter((line) => /eko|AndroidRuntime|tauri/i.test(line)).slice(-80).join("\n"));
+  throw error;
+} finally {
+  host.send(JSON.stringify({ type: "closeRoom" }));
+  host.close();
+  await browser.close();
+  await device.close();
+}
+
+function adb(...args) {
+  return execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+/** Drops what came in so far, so a silent phone cannot pass with an old sample. */
+async function newestSample(hostInbox) {
+  hostInbox.takeSignals("profilerSample");
+  return hostInbox.waitForSignal("profilerSample");
+}
+
+function qrRows(text) {
+  const require = createRequire(createRequire(import.meta.url).resolve("@zxing/browser"));
+  const { BarcodeFormat, QRCodeWriter } = require("@zxing/library");
+  const matrix = new QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, new Map());
+  return Array.from({ length: matrix.getHeight() }, (_, y) => Array.from({ length: matrix.getWidth() }, (__, x) => matrix.get(x, y)));
+}
+
+/** Runs in the app: the camera now sees the code. */
+function showToCamera(rows) {
+  const cell = 8;
+  const canvas = document.createElement("canvas");
+  canvas.width = rows[0].length * cell;
+  canvas.height = rows.length * cell;
+  const context = canvas.getContext("2d");
+  const draw = () => {
+    context.fillStyle = "white";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "black";
+    for (const [y, row] of rows.entries()) {
+      for (const [x, isDark] of row.entries()) {
+        if (isDark) context.fillRect(x * cell, y * cell, cell, cell);
+      }
+    }
+  };
+  draw();
+  setInterval(draw, 100);
+  navigator.mediaDevices.getUserMedia = async () => canvas.captureStream(10);
+}

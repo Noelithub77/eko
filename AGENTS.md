@@ -325,7 +325,7 @@ findings, runtime boundaries and first Web Store listing setup.
 
 - `tests/core/session.test.ts` checks shared session behavior.
 - `tests/desktop/app.spec.ts` checks desktop UI behavior with Playwright.
-- `tests/android/emulator-smoke.ts` checks Android emulator wiring.
+- `tests/android/listen.mjs` listens on a real phone or emulator: scan, allow, screen off, pause, disconnect. It runs on GitHub with `gh workflow run android-phone-test.yml -f build_run=<Platform builds run id>`.
 - `tests/latency/latency-regression.ts` checks stream latency expectations.
 
 Use the narrowest test that matches the change.
