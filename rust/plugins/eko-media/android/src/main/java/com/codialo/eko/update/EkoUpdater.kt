@@ -36,11 +36,11 @@ object EkoUpdater {
     if (!BuildConfig.SELF_UPDATE) return null
     val installed = installedVersion(context)
     readyApk(context, installed)?.let { return versionOf(it) }
+    val network = context.getSystemService(ConnectivityManager::class.java)
+    // Nobody wants eko to use up their mobile data. Offline counts as metered too.
+    if (network.isActiveNetworkMetered) throw IOException("Updates wait for Wi-Fi.")
     val release = latestRelease() ?: return null
     if (!isNewer(release.version, installed)) return null
-    val network = context.getSystemService(ConnectivityManager::class.java)
-    // Nobody wants eko to use up their mobile data.
-    if (network.isActiveNetworkMetered) return null
     download(context, release)
     return release.version
   }

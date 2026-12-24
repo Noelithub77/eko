@@ -22,6 +22,8 @@ await until("download", () => adb("logcat", "-d", "-s", "EkoUpdater").includes(`
 if (installedVersion() !== before) throw new Error("eko replaced itself while it was on screen");
 adb("shell", "input", "keyevent", "KEYCODE_HOME");
 await until("install", () => installedVersion() === latest.version);
+// Android still closes the old app just after the new version shows.
+await delay(5_000);
 open();
 await until("start again", () => adb("shell", "dumpsys", "activity", "activities").match(/topResumedActivity=.*/)?.[0].includes(APP));
 await delay(5_000);
