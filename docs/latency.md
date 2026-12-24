@@ -11,9 +11,9 @@ pnpm --silent ops latency pipeline --stall-ms 500 --json
 pnpm --silent ops latency check --json
 ```
 
-`status` reads the loopback desktop operator endpoint; override it with `EKO_OPERATOR_URL` when using another local port. Connected receiver samples must be fresh. It reports each device separately, with average, p95 and maximum recent delay/buffer/round trip/jitter, and the native pipeline counters. For native Android, the host combines the reported playback queue with half the selected peer round trip when that timing is available. A threshold cannot pass with an unavailable delay measurement.
+`status` reads the loopback desktop operator endpoint; override it with `EKO_OPERATOR_URL` when using another local port. Connected receiver samples must be fresh. It reports each device separately, with average, p95 and maximum recent delay/buffer/round trip/jitter, and the native pipeline counters. For native Android, the host combines the reported playback queue with half the round trip it measures itself from RTP receiver reports. A threshold cannot pass with an unavailable delay measurement.
 
-`capture` requires Linux, Python 3, `pactl` and `libpulse-simple`. It reads the default output's monitor with the same 48 kHz stereo, signed 16-bit format and 20 ms reads as the production app, comparing server-default buffering with explicit 20 ms and 10 ms fragments. It measures the record pipeline's reported latency after five warm-up reads. It does not include the application producing audio, packetization or remote playback.
+`capture` requires Linux, Python 3, `pactl` and `libpulse-simple`. It reads the default output's monitor with the same 48 kHz stereo, signed 16-bit format and 10 ms reads as the production app, comparing server-default buffering with explicit 20 ms and 10 ms fragments. It measures the record pipeline's reported latency after five warm-up reads. It does not include the application producing audio, packetization or remote playback.
 
 `pipeline` runs a cached ignored Rust test that reads the real default monitor for three seconds. It uses the production capture, channel, Opus encoder and WebRTC track writer. It reports stage sample counts, latest/average/maximum durations, write errors and stale-frame drops. There is no connected peer, so write timings exclude network delivery. Cargo and system build libraries must already be available; missing prerequisites fail rather than installing software. This command can compile the focused test harness; it is not a full desktop build.
 
@@ -70,13 +70,12 @@ Both peers are forced to relay for TURN tests. The native test-only policy overr
 
 The desktop shows each connected device's average over the last 30 seconds. Missing initial telemetry stops showing “Measuring delay…” after ten seconds and becomes “Delay unavailable”; fresh samples can replace that state at any time. Click the value for p95, receiver buffering and network advice. Stale data disappears after eight seconds without fresh samples, and reconnects discard the prior connection's window.
 
-“Estimated delay” is half the selected ICE pair's round trip plus recent receiver jitter-buffer delay. It assumes a roughly symmetric network and excludes capture, decoding and hardware output. A receiver's buffer-only measurement is labeled “avg buffer”; an unavailable delay is never rendered as zero. Legacy version-one RTT values are excluded from audio-delay averages.
+“Estimated delay” is half the network round trip plus recent receiver jitter-buffer delay. Browsers report the round trip of their selected ICE pair. The desktop measures it for Android from RTP receiver reports, because the pinned `webrtc-ice` always reports zero; the Android app's own delay tile therefore stays empty. It assumes a roughly symmetric network and excludes capture, decoding and hardware output. A receiver's buffer-only measurement is labeled “avg buffer”; an unavailable delay is never rendered as zero. Legacy version-one RTT values are excluded from audio-delay averages.
 
 Browser buffer delay uses interval differences of cumulative delay and emitted-sample counters. The first reading or an interval without emitted audio is unknown. The browser may use a larger jitter buffer than requested. The requested target is a preference, not an upper bound.
 
 The Android connected screen uses the same quality tiles. It reads the native
-playback queue, the selected ICE pair's round trip and RTP sequence/timestamp
-measurements. Jitter follows [RFC 3550 appendix A.8](https://www.rfc-editor.org/rfc/rfc3550#appendix-A.8).
+playback queue and RTP sequence/timestamp measurements. Jitter follows [RFC 3550 appendix A.8](https://www.rfc-editor.org/rfc/rfc3550#appendix-A.8).
 Its waveform uses 48 normalized frequency levels computed from decoded stereo
 audio, emitted at most ten times per second; raw samples remain in native code.
 These UI events are session-only and are not written to profiler logs.
@@ -85,13 +84,13 @@ For browser lifecycle behavior, current primary-source research and physical acc
 
 ## Ranked approaches
 
-1. Fix capture buffering. On Linux, explicitly request one 20 ms recording fragment and cap the record buffer at 60 ms. Server defaults can hold seconds. On Windows, WASAPI already requests the minimum shared device period; it still needs measurement on Windows.
-2. Bound old audio throughout the pipeline. Keep three sender packets and discard frames older than 60 ms while preserving RTP time for skipped packets. Android caps its app queue at 80 ms and recovers to the freshest 40 ms after overflow. Pause/resume clears stale samples. Small queues can expose glitches on overloaded devices, so watch drops and concealment.
+1. Fix capture buffering. On Linux, explicitly request one 10 ms recording fragment and cap the record buffer at 60 ms. Server defaults can hold seconds. On Windows, WASAPI already requests the minimum shared device period; it still needs measurement on Windows.
+2. Bound old audio throughout the pipeline. Keep about 60 ms of sender packets and discard frames older than that while preserving RTP time for skipped packets. Android caps its app queue at 80 ms and recovers to the freshest 40 ms after overflow. Pause/resume clears stale samples. Small queues can expose glitches on overloaded devices, so watch drops and concealment.
 3. Prefer direct media on shared Wi-Fi, Ethernet plus the same router, or a mobile hotspot. Pairing can remain hosted while media is direct. Guest isolation, firewalls and VPNs can still prevent it. Do not weaken approval or blindly open firewall ports.
 4. Prefer working UDP TURN. Keep TCP/TLS fallback for restrictive networks, but TCP head-of-line blocking can grow delay after loss or stalls. Compare actual relay protocol, RTT, buffer and markers; TURN does not imply a fixed one-second delay.
 5. Tune the browser jitter target from measured results. Test 60, 40 and 20 ms. **[chosen]** The balanced default is 40 ms. Keep a balanced target when smaller requests lead to extra concealment, stalls or browser buffer growth. Retain feature detection on browsers that do not expose the tuning API.
 6. Remove unnecessary startup waiting separately from steady playback. The schedule now uses a 40 ms lead instead of a 250 ms lead rounded to a 500 ms grid; the browser fallback also uses 40 ms. Clock alignment or a delayed first play call cannot prove continuous multi-device audio synchronization.
-7. Consider 10 ms Opus packets after measuring the above. They can save at most about 10 ms of packet accumulation compared with 20 ms, at the cost of more packets, encoding calls and transport overhead. A codec/packetization change needs cross-platform loss and quality validation.
+7. **[chosen]** Send 10 ms Opus packets. In paired local runs they took about 9 ms off the source-to-receiver delay (105.7 to 97.0 ms, 12 runs each, including the same fixed measuring overhead). They double the packet count, and in one simulated run with 1% packet loss the browser concealed more often, so check concealment on lossy networks before going lower.
 8. Inspect CPU stalls, allocations, resampling and callback locks. Measure encoding before reducing quality. Native playback callbacks should avoid waiting on a mutex; request the stream rate that matches decoded PCM. A lock-free ring buffer could further improve real-time behavior, but requires a separate package/implementation choice and device proof.
 9. Test built-in or wired output separately from Bluetooth. Hardware output delay is outside these stats. Optimizing the network cannot remove an earbud's own buffering.
 10. For exact movie synchronization, measure physical screen-to-speaker delay. Delaying video in the player can compensate for residual audio lag when supported; it is a separate product choice, not a hidden relay fix.

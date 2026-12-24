@@ -6,9 +6,7 @@ import { Input } from "@shared/components/ui/input";
 import { useDeviceProfileStore } from "@shared/stores/device-profile-store";
 import {
   findNearbyHosts,
-  startAndroidMediaSession,
   startNativeReceiver,
-  stopAndroidMediaSession,
   stopNativeReceiver,
   renameNativeReceiver,
   setAndroidPlaybackPaused,
@@ -78,16 +76,11 @@ function App() {
       if (event.payload.kind === "connected") {
         setStatus("connected");
         setMessage(event.payload.message);
-        void startAndroidMediaSession().catch((error: unknown) => {
-          void logError("Android media session failed", error);
-          toast.error("Could not start playback controls");
-        });
         return;
       }
       if (event.payload.kind === "denied") {
         setStatus("denied");
         setMessage(event.payload.message);
-        void stopAndroidMediaSession();
         return;
       }
       if (event.payload.kind === "error" || event.payload.kind === "closed") {
@@ -96,7 +89,6 @@ function App() {
         setLevels([]);
         setQuality(emptyQuality);
         setMessage(event.payload.message);
-        void stopAndroidMediaSession();
       }
     });
 
@@ -153,7 +145,6 @@ function App() {
     setControlsPending(true);
     try {
       await stopNativeReceiver();
-      await stopAndroidMediaSession();
       setHasHost(false);
       setIsPlaying(false);
       setLevels([]);

@@ -8,25 +8,20 @@ pub(crate) fn start_native_receiver(
     payload: QrPairingPayload,
     request: JoinRequest,
 ) -> Result<(), String> {
+    // The screen is on and eko is visible now, which Android requires for starting this service.
+    if let Err(error) = eko_media::start_session(&app) {
+        log::warn!("eko will stop playing when the screen turns off: {error}");
+    }
     state.receiver.start(app, payload, request)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) fn stop_native_receiver(state: tauri::State<'_, AppState>) -> Result<(), String> {
+pub(crate) fn stop_native_receiver(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     state.receiver.stop();
-    Ok(())
-}
-
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn start_android_media_session(app: tauri::AppHandle) -> Result<(), String> {
-    eko_media::start_session(&app)
-}
-
-#[tauri::command]
-#[specta::specta]
-pub(crate) fn stop_android_media_session(app: tauri::AppHandle) -> Result<(), String> {
     eko_media::stop_session(&app)
 }
 

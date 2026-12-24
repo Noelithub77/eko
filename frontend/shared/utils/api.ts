@@ -1,5 +1,4 @@
 import { commands } from "../bindings/tauri";
-import { invoke } from "@tauri-apps/api/core";
 import type {
   AudioProofStatus,
   CoreProofStatus,
@@ -233,20 +232,6 @@ export function renameNativeReceiver(name: string): Promise<void> {
 export function setAndroidPlaybackPaused(paused: boolean): Promise<void> {
   if (!isTauriRuntime()) return Promise.reject(new Error("Native playback requires Android."));
   return commands.setAndroidPlaybackPaused(paused).then(() => undefined);
-}
-
-export function startAndroidMediaSession(): Promise<void> {
-  if (!isTauriRuntime()) {
-    return Promise.resolve();
-  }
-  return invoke<null>("start_android_media_session").then(() => undefined);
-}
-
-export function stopAndroidMediaSession(): Promise<void> {
-  if (!isTauriRuntime()) {
-    return Promise.resolve();
-  }
-  return invoke<null>("stop_android_media_session").then(() => undefined);
 }
 
 function isTauriRuntime(): boolean {

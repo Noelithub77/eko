@@ -28,12 +28,12 @@ mockIPC(async (command, payload) => {
     if (failControl) { failControl = false; throw new Error("Fixture control failed"); }
     await send({ kind: "playback", isPlaying: !(payload && "paused" in payload && payload.paused === true) });
   }
-  if (command === "start_android_media_session") await send({ kind: "playback", isPlaying: true });
   return null;
 }, { shouldMockEvents: true });
 
 window.addEventListener("fixture-connect", () => {
   void send({ kind: "connected", message: "Native audio connected." });
+  void send({ kind: "playback", isPlaying: true });
   void send({ kind: "quality", sample });
   void send({ kind: "waveform", levels: Array.from({ length: 48 }, (_, i) => (i % 8) / 8) });
 });

@@ -35,3 +35,21 @@ The global headless Windows VM skill and operators are implemented and committed
 **[chosen]** Keep the HTML audio/WebRTC path active while hidden, retain Media Session controls across state changes, tolerate optional browser APIs and retry transient failures in the background with one in-flight attempt and a fifteen-second cooldown. Preserve explicit pause and stop retries on desktop rejection/revocation or stream end. Research and acceptance boundaries are in `docs/web-background-playback.md`.
 
 Headless regression tests cover lifecycle events, API failures, reconnect failure/retry, terminal rejection and media actions. Frozen receiver experiments cover direct and forced UDP/TCP/TLS TURN, approval, audio, pause/resume and signaling profiler samples. Noel confirmed that delay values appeared after refreshing the listeners and that the updated web receiver kept playing during the two-minute screen-off/background check. Longer lock-screen runs, call audio focus and network switching remain unverified.
+
+## Consistent receivers and a shorter path, 24 December 2026
+
+The request was a full audit, a smaller delay and receivers that keep playing with the screen off. The web receiver came first.
+
+- **[chosen]** Give the web receiver a silent looping anchor, so Android grants it a media session and a foreground service. A lone WebRTC stream gets neither. Alternative: send everyone to the native app, which leaves the hosted link broken.
+- **[chosen]** Treat signaling and audio as separate connections. A receiver that still plays rejoins with `resume`, and the desktop, relay and extension leave its audio alone. Alternative: longer timeouts, which only delay the same gap.
+- **[chosen]** Send 10 ms Opus packets and keep the 40 ms browser buffer. A 20 ms buffer would save about 10 ms more on clean networks but gives up protection against stalls, which the balanced tuning rules out.
+- **[chosen]** Declare audio lost after 2 seconds of "disconnected" in the browser, and after 8 seconds without packets in the Android app. A deliberate disconnect always arrives before that.
+- **[chosen]** Let Rust, not the web view, start and stop the Android media service. It starts when the user picks a desktop, because Android requires a visible app, and runs through reconnects. Android 17 silences background audio without such a service.
+- **[chosen]** Swiping the Android app away ends listening, because Tauri ends the process with its screen. The Back button now sends the app to the background instead of closing it, so the audio goes on.
+- **[chosen]** The Android app gives way to calls and other players and pauses when headphones are unplugged, as the web receiver does through Chrome.
+
+Audit findings, including the approval bypass that this work fixed, and all measurements are in `docs/reports/receiver-audit-2026-12-24.html`.
+
+Considered and left out: audio retransmission and redundancy, stats over a data channel, packet priority marking, an adaptive buffer of our own, a low-latency Wi-Fi lock and Opus loss concealment in the Android app. The last two need a real phone to measure.
+
+Release order: deploy the relay and hosted receiver first, then the desktop and Android apps. An old relay refuses `resume`; a new Android app then keeps its audio but cannot rejoin until that audio ends.

@@ -60,8 +60,6 @@ pub(super) fn command_builder() -> Builder<tauri::Wry> {
             crate::mobile_receiver::commands::stop_native_receiver,
             crate::mobile_receiver::commands::rename_native_receiver,
             crate::mobile_receiver::commands::set_android_playback_paused,
-            crate::mobile_receiver::commands::start_android_media_session,
-            crate::mobile_receiver::commands::stop_android_media_session,
             media_play,
             media_pause,
             media_toggle,

@@ -4,6 +4,9 @@ use crate::domain::{JoinRequest, QrPairingPayload};
 
 pub(crate) mod commands;
 
+#[cfg(target_os = "android")]
+const EVENT_NAME: &str = "native-receiver-event";
+
 #[derive(Default)]
 pub struct NativeReceiverManager {
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -21,9 +24,9 @@ impl NativeReceiverManager {
 
         #[cfg(target_os = "android")]
         {
-            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let (sender, names) = tokio::sync::mpsc::unbounded_channel();
             *self.name_updates.lock().map_err(|error| error.to_string())? = Some(sender);
-            let task = tauri::async_runtime::spawn(android::run_receiver(app, payload, request, receiver));
+            let task = tauri::async_runtime::spawn(receiver::run(app, payload, request, names));
             *self.task.lock().map_err(|error| error.to_string())? = Some(task);
             Ok(())
         }
@@ -55,13 +58,16 @@ impl NativeReceiverManager {
     }
 }
 
-#[cfg(target_os = "android")]
-mod android;
-
 #[cfg(any(target_os = "android", test))]
 mod local_candidate_queue;
 #[cfg(target_os = "android")]
+mod peer;
+#[cfg(target_os = "android")]
 mod playback;
+#[cfg(target_os = "android")]
+mod receiver;
+#[cfg(any(target_os = "android", test))]
+mod reconnect;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod signaling_transport;

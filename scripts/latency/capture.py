@@ -33,7 +33,7 @@ def run():
     lib.pa_simple_free.argtypes = [c.c_void_p]
     sink = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True, check=True, timeout=5).stdout.strip()
     spec, error = Spec(3, 48000, 2), c.c_int()  # S16le, 48 kHz stereo
-    buffer = c.create_string_buffer(3840)  # Same 20 ms packet read as the app.
+    buffer = c.create_string_buffer(1920)  # Same 10 ms packet read as the app.
     results = []
     for fragment in (None, 20, 10):
         byte_count = int(48000 * 2 * 2 * (fragment or 20) / 1000)

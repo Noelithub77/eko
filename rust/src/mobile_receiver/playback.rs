@@ -1,129 +1,149 @@
-#[cfg(target_os = "android")]
-mod android {
-    use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock, Weak};
-    use tauri::{AppHandle, Emitter};
-    use super::super::sample_buffer::PlaybackBuffer;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
-    use oboe::{
-        AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamBuilder,
-        DataCallbackResult, PerformanceMode, SharingMode, Stereo,
-    };
+use oboe::{
+    AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamAsync, AudioStreamBuilder,
+    DataCallbackResult, Output, PerformanceMode, SharingMode, Stereo,
+};
+use tauri::{AppHandle, Emitter};
 
-    static PLAYBACK_PAUSED: AtomicBool = AtomicBool::new(false);
-    static CONTROL: OnceLock<Mutex<PlaybackControl>> = OnceLock::new();
-    struct PlaybackControl {
-        app: AppHandle,
-        samples: Weak<Mutex<PlaybackBuffer>>,
-    }
+use super::sample_buffer::PlaybackBuffer;
+use crate::domain::NativeReceiverEvent;
 
-    #[derive(Clone)]
-    pub struct NativeAudioPlayer {
-        samples: Arc<Mutex<PlaybackBuffer>>,
-        stream: Arc<Mutex<Option<oboe::AudioStreamAsync<oboe::Output, NativeAudioCallback>>>>,
-    }
+const REOPEN_INTERVAL: Duration = Duration::from_millis(500);
 
-    impl NativeAudioPlayer {
-        pub fn start(app: AppHandle) -> Result<Self, String> {
-            let samples = Arc::new(Mutex::new(PlaybackBuffer::new(is_paused())));
-            let control = PlaybackControl { app, samples: Arc::downgrade(&samples) };
-            let holder = CONTROL.get_or_init(|| Mutex::new(control));
-            let mut current = holder.lock().map_err(|error| error.to_string())?;
+/// Media controls call in from Android, so they need the app and the audio that plays now.
+static APP: OnceLock<AppHandle> = OnceLock::new();
+static PAUSED: AtomicBool = AtomicBool::new(false);
+static PLAYING: Mutex<Weak<Mutex<PlaybackBuffer>>> = Mutex::new(Weak::new());
+
+pub(super) fn connect_controls(app: &AppHandle) {
+    APP.get_or_init(|| app.clone());
+}
+
+pub(super) struct NativeAudioPlayer {
+    samples: Arc<Mutex<PlaybackBuffer>>,
+    closed: Arc<AtomicBool>,
+    stream: AudioStreamAsync<Output, NativeAudioCallback>,
+    reopened_at: Instant,
+}
+
+impl NativeAudioPlayer {
+    pub(super) fn start() -> Result<Self, String> {
+        let samples = Arc::new(Mutex::new(PlaybackBuffer::new(is_paused())));
+        {
+            let mut playing = PLAYING.lock().map_err(|error| error.to_string())?;
+            // A pause that arrived while the buffer was being made only changed the flag.
             samples.lock().map_err(|error| error.to_string())?.set_paused(is_paused());
-            current.samples = Arc::downgrade(&samples);
-            drop(current);
-            let callback = NativeAudioCallback {
-                samples: Arc::clone(&samples),
-            };
-            let mut stream = AudioStreamBuilder::default()
-                .set_performance_mode(PerformanceMode::LowLatency)
-                .set_sharing_mode(SharingMode::Shared)
-                .set_format::<f32>()
-                .set_channel_count::<Stereo>()
-                .set_sample_rate(48_000)
-                .set_callback(callback)
-                .open_stream()
-                .map_err(|error| format!("{error:?}"))?;
-
-            stream.start().map_err(|error| format!("{error:?}"))?;
-
-            Ok(Self {
-                samples,
-                stream: Arc::new(Mutex::new(Some(stream))),
-            })
+            *playing = Arc::downgrade(&samples);
         }
+        let closed = Arc::new(AtomicBool::new(false));
+        let stream = open_stream(&samples, &closed)?;
+        Ok(Self { samples, closed, stream, reopened_at: Instant::now() })
+    }
 
-        pub fn push_samples(&self, decoded: &[f32]) {
-            if let Ok(mut samples) = self.samples.lock() {
-                samples.push(decoded);
-            }
-        }
-
-        pub fn buffer_ms(&self) -> Option<f64> {
-            self.samples
-                .lock()
-                .ok()
-                .map(|samples| samples.buffer_ms())
-        }
-
-        pub fn stop(&self) {
-            if let Ok(mut stream) = self.stream.lock() {
-                if let Some(mut stream) = stream.take() {
-                    let _ = stream.stop();
-                }
-            }
+    pub(super) fn push_samples(&mut self, decoded: &[f32]) {
+        self.reopen_if_closed();
+        if let Ok(mut samples) = self.samples.lock() {
+            samples.push(decoded);
         }
     }
 
-    pub fn set_paused(paused: bool) {
-        PLAYBACK_PAUSED.store(paused, Ordering::Relaxed);
-        if let Some(holder) = CONTROL.get() {
-            if let Ok(control) = holder.lock() {
-                if let Some(samples) = control.samples.upgrade() {
-                    if let Ok(mut samples) = samples.lock() { samples.set_paused(paused); }
-                }
-                let _ = control.app.emit("native-receiver-event", crate::domain::NativeReceiverEvent::Playback { is_playing: !paused });
-            }
+    pub(super) fn buffer_ms(&self) -> Option<f64> {
+        self.samples.lock().ok().map(|samples| samples.buffer_ms())
+    }
+
+    /// Android closes the output when headphones or a speaker connect or leave.
+    fn reopen_if_closed(&mut self) {
+        if !self.closed.load(Ordering::Acquire) || self.reopened_at.elapsed() < REOPEN_INTERVAL {
+            return;
         }
-    }
-
-    pub fn is_paused() -> bool { PLAYBACK_PAUSED.load(Ordering::Relaxed) }
-
-    pub struct NativeAudioCallback {
-        samples: Arc<Mutex<PlaybackBuffer>>,
-    }
-
-    impl AudioOutputCallback for NativeAudioCallback {
-        type FrameType = (f32, Stereo);
-
-        fn on_audio_ready(
-            &mut self,
-            _stream: &mut dyn AudioOutputStreamSafe,
-            frames: &mut [(f32, f32)],
-        ) -> DataCallbackResult {
-            if let Ok(mut samples) = self.samples.try_lock() {
-                samples.render(frames);
-            } else {
-                for (left, right) in frames {
-                    *left = 0.0;
-                    *right = 0.0;
-                }
+        self.reopened_at = Instant::now();
+        let closed = Arc::new(AtomicBool::new(false));
+        match open_stream(&self.samples, &closed) {
+            Ok(stream) => {
+                self.stream = stream;
+                self.closed = closed;
+                log::info!("Audio output reopened on the current device");
             }
-
-            DataCallbackResult::Continue
+            Err(error) => log::warn!("Audio output could not reopen: {error}"),
         }
-    }
-
-    #[no_mangle]
-    pub extern "system" fn Java_com_codialo_eko_media_EkoMediaBridge_setNativePlaybackPaused(
-        _env: *mut c_void,
-        _class: *mut c_void,
-        paused: u8,
-    ) {
-        set_paused(paused != 0);
     }
 }
 
-#[cfg(target_os = "android")]
-pub use android::{is_paused, NativeAudioPlayer};
+impl Drop for NativeAudioPlayer {
+    fn drop(&mut self) {
+        let _ = self.stream.stop();
+    }
+}
+
+fn open_stream(
+    samples: &Arc<Mutex<PlaybackBuffer>>,
+    closed: &Arc<AtomicBool>,
+) -> Result<AudioStreamAsync<Output, NativeAudioCallback>, String> {
+    let callback = NativeAudioCallback { samples: Arc::clone(samples), closed: Arc::clone(closed) };
+    let mut stream = AudioStreamBuilder::default()
+        .set_performance_mode(PerformanceMode::LowLatency)
+        .set_sharing_mode(SharingMode::Shared)
+        .set_format::<f32>()
+        .set_channel_count::<Stereo>()
+        .set_sample_rate(48_000)
+        .set_callback(callback)
+        .open_stream()
+        .map_err(|error| format!("{error:?}"))?;
+    stream.start().map_err(|error| format!("{error:?}"))?;
+    Ok(stream)
+}
+
+pub(super) fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
+fn set_paused(paused: bool) {
+    PAUSED.store(paused, Ordering::Relaxed);
+    if let Some(samples) = PLAYING.lock().ok().and_then(|playing| playing.upgrade()) {
+        if let Ok(mut samples) = samples.lock() {
+            samples.set_paused(paused);
+        }
+    }
+    if let Some(app) = APP.get() {
+        let _ = app.emit(super::EVENT_NAME, NativeReceiverEvent::Playback { is_playing: !paused });
+    }
+}
+
+struct NativeAudioCallback {
+    samples: Arc<Mutex<PlaybackBuffer>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl AudioOutputCallback for NativeAudioCallback {
+    type FrameType = (f32, Stereo);
+
+    fn on_error_after_close(&mut self, _stream: &mut dyn AudioOutputStreamSafe, _error: oboe::Error) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    fn on_audio_ready(
+        &mut self,
+        _stream: &mut dyn AudioOutputStreamSafe,
+        frames: &mut [(f32, f32)],
+    ) -> DataCallbackResult {
+        if let Ok(mut samples) = self.samples.try_lock() {
+            samples.render(frames);
+        } else {
+            frames.fill((0.0, 0.0));
+        }
+        DataCallbackResult::Continue
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_codialo_eko_media_EkoMediaBridge_setNativePlaybackPaused(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    paused: u8,
+) {
+    set_paused(paused != 0);
+}

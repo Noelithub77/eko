@@ -13,6 +13,7 @@ use webrtc::peer_connection::RTCPeerConnection;
 
 use super::MediaHub;
 use crate::webrtc_core::candidate_path::{connection_path_for, log_selected_candidate};
+use crate::webrtc_core::reports::report_registry;
 
 /// Browsers hide their LAN address, so the best path to a phone on the same Wi-Fi is one ICE
 /// discovers itself. Its default one second wait for something better is only added delay.
@@ -28,6 +29,7 @@ pub(super) async fn new_peer(ice_servers: &[RTCIceServer]) -> Result<Arc<RTCPeer
     let peer = APIBuilder::new()
         .with_media_engine(media_engine)
         .with_setting_engine(settings)
+        .with_interceptor_registry(report_registry())
         .build()
         .new_peer_connection(ice_configuration(ice_servers))
         .await

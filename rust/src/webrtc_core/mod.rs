@@ -3,6 +3,7 @@ use specta::Type;
 
 pub mod candidate_path;
 pub mod media_hub;
+pub mod reports;
 
 #[derive(Clone, Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]

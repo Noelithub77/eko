@@ -138,9 +138,12 @@ impl MediaHub {
                 }
             })
         }));
-        peer.add_track(Arc::clone(&self.track) as Arc<dyn TrackLocal + Send + Sync>)
+        let sender = peer
+            .add_track(Arc::clone(&self.track) as Arc<dyn TrackLocal + Send + Sync>)
             .await
             .map_err(|error| error.to_string())?;
+        // webrtc-rs only handles receiver reports that something reads. This ends with the peer.
+        tauri::async_runtime::spawn(async move { while sender.read_rtcp().await.is_ok() {} });
         connection::watch_peer(self, &peer, device_id);
 
         let offer = peer
@@ -292,7 +295,7 @@ impl MediaHub {
 
     pub async fn round_trip_ms(&self, device_id: &str) -> Option<f64> {
         let peer = self.peers.lock().await.get(device_id).cloned()?;
-        crate::webrtc_core::candidate_path::round_trip_ms(&peer.connection).await
+        crate::webrtc_core::reports::round_trip_ms(&peer.connection).await
     }
 
     fn stop_audio_tasks(&self) {

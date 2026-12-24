@@ -2,14 +2,19 @@ package com.codialo.eko.media
 
 import android.app.Activity
 import app.tauri.annotation.Command
-import app.tauri.annotation.TauriPlugin
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
 
 @InvokeArg
 class PlaybackArgs {
   var paused: Boolean = false
+}
+
+@InvokeArg
+class LiveArgs {
+  var live: Boolean = false
 }
 
 @TauriPlugin
@@ -24,16 +29,33 @@ class EkoMediaPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   @Command
+  fun setLive(invoke: Invoke) {
+    val args = invoke.parseArgs(LiveArgs::class.java)
+    activity.runOnUiThread {
+      EkoMediaService.setLive(args.live)
+      invoke.resolve()
+    }
+  }
+
+  @Command
   fun startSession(invoke: Invoke) {
-    EkoMediaBridge.setNativePlaybackPaused(false)
-    EkoMediaService.start(activity)
-    invoke.resolve()
+    activity.runOnUiThread {
+      EkoMediaBridge.setNativePlaybackPaused(false)
+      try {
+        EkoMediaService.start(activity)
+        invoke.resolve()
+      } catch (error: IllegalStateException) {
+        invoke.reject("Android did not allow background playback: ${error.message}")
+      }
+    }
   }
 
   @Command
   fun stopSession(invoke: Invoke) {
-    EkoMediaService.stop(activity)
-    EkoMediaBridge.setNativePlaybackPaused(true)
-    invoke.resolve()
+    activity.runOnUiThread {
+      EkoMediaService.stop(activity)
+      EkoMediaBridge.setNativePlaybackPaused(true)
+      invoke.resolve()
+    }
   }
 }

@@ -22,6 +22,13 @@ impl<R: Runtime> EkoMedia<R> {
         { let _ = paused; Err("Native playback controls require Android.".into()) }
     }
     #[cfg(target_os = "android")]
+    pub fn set_live(&self, live: bool) -> Result<(), String> {
+        self.handle
+            .run_mobile_plugin::<()>("setLive", serde_json::json!({ "live": live }))
+            .map_err(|error| error.to_string())
+    }
+
+    #[cfg(target_os = "android")]
     pub fn start_session(&self) -> Result<(), String> {
         self.handle
             .run_mobile_plugin::<()>("startSession", serde_json::json!({}))
@@ -52,6 +59,11 @@ pub fn start_session<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String
 
 pub fn stop_session<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     app.state::<EkoMedia<R>>().stop_session()
+}
+
+#[cfg(target_os = "android")]
+pub fn set_live<R: Runtime>(app: &tauri::AppHandle<R>, live: bool) -> Result<(), String> {
+    app.state::<EkoMedia<R>>().set_live(live)
 }
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
