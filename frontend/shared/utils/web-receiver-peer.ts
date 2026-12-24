@@ -1,6 +1,7 @@
 import type { IceCandidateMessage, SignalClientMessage } from "@shared/bindings/tauri";
 import { logAudioStats, type WebConnectionPath } from "@shared/utils/web-rtc-stats";
 import { formatError } from "@shared/utils/logger";
+import { allowResends, letHostStart } from "@shared/utils/lossy-network";
 import { preferLiveMusicOpus } from "@shared/utils/opus-answer";
 import { STUN_SERVERS, type IceServerSource } from "@shared/utils/web-ice-servers";
 
@@ -105,7 +106,7 @@ export function createReceiverPeer(
       used = true;
       await applyIceServers();
       if (closed) return;
-      await connection.setRemoteDescription({ type: "offer", sdp });
+      await connection.setRemoteDescription({ type: "offer", sdp: letHostStart(allowResends(sdp)) });
       for (const candidate of hostCandidates.splice(0)) await applyHostCandidate(candidate);
       const answer = await connection.createAnswer();
       const plain = answer.sdp ?? "";
@@ -118,7 +119,7 @@ export function createReceiverPeer(
         await connection.setLocalDescription({ type: "answer", sdp: accepted });
       }
       if (closed) return;
-      events.send({ kind: "answer", description: { deviceId, sdp: accepted } });
+      events.send({ kind: "answer", description: { deviceId, sdp: allowResends(accepted) } });
       answered = true;
       for (const candidate of localCandidates.splice(0)) sendCandidate(candidate);
     },

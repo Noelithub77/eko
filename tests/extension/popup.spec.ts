@@ -6,6 +6,12 @@ test("real browser peers enforce approval, ignore duplicate ready and cancel rev
   await expect(page.locator("body")).toHaveAttribute("data-peer-test", "passed");
 });
 
+test("a listener repairs lost audio and sends the last handshake message itself", async ({ page }) => {
+  await page.goto("/popup.html");
+  await page.addScriptTag({ type: "module", url: `/@fs${new URL("lossy-network-fixture.ts", import.meta.url).pathname}` });
+  await expect(page.locator("body")).toHaveAttribute("data-lossy-network-test", "passed", { timeout: 20_000 });
+});
+
 test("system capture rejects tabs and silent screens and releases their tracks", async ({ page }) => {
   await page.goto("/popup.html");
   await page.addScriptTag({ type: "module", url: `/@fs${new URL("system-capture-fixture.ts", import.meta.url).pathname}` });
