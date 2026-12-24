@@ -404,6 +404,10 @@ jobs:
               echo "Could not find Android APK output."
               exit 1
             fi
+            if ! "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump permissions "$PACKAGE_PATH" | grep -q REQUEST_INSTALL_PACKAGES; then
+              echo "This APK cannot update itself."
+              exit 1
+            fi
             cp "$PACKAGE_PATH" "$RUNNER_TEMP/release-assets/eko-${APP_VERSION}-android-aarch64.apk"
             package_count=$((package_count + 1))
           fi
@@ -412,6 +416,10 @@ jobs:
             PACKAGE_PATH="$(find rust/gen/android/app/build/outputs/bundle -name "*.aab" -type f | head -n 1)"
             if [ -z "$PACKAGE_PATH" ]; then
               echo "Could not find Android AAB output."
+              exit 1
+            fi
+            if unzip -p "$PACKAGE_PATH" base/manifest/AndroidManifest.xml | grep -aq REQUEST_INSTALL_PACKAGES; then
+              echo "Google Play refuses an app that updates itself."
               exit 1
             fi
             cp "$PACKAGE_PATH" "$RUNNER_TEMP/release-assets/eko-${APP_VERSION}-android-aarch64.aab"

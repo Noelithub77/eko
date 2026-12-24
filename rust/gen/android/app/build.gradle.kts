@@ -80,7 +80,10 @@ android {
         }
         if (updatesItself) {
             getByName("release") {
-                manifest.srcFile("src/selfUpdate/AndroidManifest.xml")
+                // Gradle builds without a missing manifest, and that app could never update itself.
+                val updater = file("src/selfUpdate/AndroidManifest.xml")
+                require(updater.exists()) { "$updater is missing" }
+                manifest.srcFile(updater)
             }
         }
     }
