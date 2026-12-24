@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 /**
@@ -40,7 +41,15 @@ async function until(step, isDone) {
     if (isDone()) return;
     await delay(2_000);
   }
-  console.error(adb("logcat", "-d", "-t", "3000").split("\n").filter((line) => /EkoUpdate|PackageInstaller|Tauri\/Console/.test(line)).slice(-60).join("\n"));
+  const log = adb("logcat", "-d").split("\n").filter((line) => line.includes(APP) || /EkoUpdate|PackageInstaller|Tauri\/Console|AndroidRuntime|isn't responding|ANR in/.test(line));
+  console.error([
+    log.slice(-120).join("\n"),
+    `crashes: ${adb("logcat", "-b", "crash", "-d")}`,
+    `in front: ${adb("shell", "dumpsys", "activity", "activities").match(/topResumedActivity=.*/)?.[0]}`,
+    `process: ${adb("shell", "pidof", APP, "||", "echo", "none")}`,
+  ].join("\n"));
+  mkdirSync("shots", { recursive: true });
+  writeFileSync("shots/failed.png", execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 * 1024 * 1024 }));
   throw new Error(`eko did not ${step} in two minutes`);
 }
 

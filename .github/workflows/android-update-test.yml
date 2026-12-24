@@ -3,8 +3,14 @@ run-name: Update an old signed app to the latest release
 
 on:
   workflow_dispatch:
+    inputs:
+      old_run:
+        description: Earlier run of this workflow whose old app to reuse, instead of a new build
+        required: false
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 env:
@@ -18,6 +24,7 @@ env:
 jobs:
   build:
     name: Build this code as version 0.0.1
+    if: ${{ !inputs.old_run }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
@@ -96,6 +103,7 @@ jobs:
   update:
     name: Update without a tap
     needs: build
+    if: ${{ !cancelled() && (inputs.old_run || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -103,6 +111,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: old-app
+          run-id: ${{ inputs.old_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -118,3 +128,9 @@ jobs:
           disk-size: 6G
           disable-animations: false
           script: node tests/android/update.mjs old.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: update-screens
+          path: shots
+          retention-days: 7
