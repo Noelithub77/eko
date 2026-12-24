@@ -22,7 +22,7 @@ export function ScanCamera({ videoRef, isWrongCode }: ScanCameraProps) {
           ref={videoRef}
         />
         <div className="absolute inset-0 bg-linear-to-b from-background/55 via-transparent via-25% to-transparent" />
-        <div className="absolute inset-x-0 bottom-0 h-1/2 bg-linear-to-t from-background from-15% via-background/80 via-50% to-transparent" />
+        <div className="absolute inset-0 bg-linear-to-t from-background from-7% via-background/80 via-25% to-transparent to-50%" />
       </div>
       <section className="relative flex w-full flex-1 flex-col items-center justify-center gap-[5dvh]">
         <svg aria-hidden="true" className="size-[min(80vw,44dvh)]" fill="none" strokeLinecap="round" strokeWidth="2.2" viewBox="0 0 100 100">
