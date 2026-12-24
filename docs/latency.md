@@ -114,7 +114,7 @@ Real receiver code against the real Rust and extension senders on one shared lin
 
 The browser makes its buffer longer while it repairs, so a lossy link plays without gaps but about 25 to 35 ms later. On a clean link the difference stays within the spread between runs. The relay rows ran six streams at once on a busy computer, so compare their two sides, not their absolute buffers. Resends added 3% to 12% more data; sending everything twice (RED) repaired as well and added 98%.
 
-At 15% loss the old handshake hung in 3 of 18 attempts and the new one in 0 of 54. Firefox accepts both changes but never asks for resends. An iPhone has not been tested; WebKit on Linux repairs like Chrome does.
+At 15% loss the old handshake hung in 3 of 18 attempts and the new one in 0 of 54. Firefox accepts both changes but never asks for resends.
 
 A 20 ms buffer target was measured again with resends on. It saves 10 ms on a clean link and costs about ten times the gaps on a jittery one, so 40 ms stays.
 

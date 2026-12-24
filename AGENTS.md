@@ -4,9 +4,11 @@
 
 Build Eko as a local desktop-to-device audio relay.
 
-The desktop app captures computer audio and streams it to approved devices. Android is the preferred client experience. A hosted web client exists mainly as an iOS/browser fallback. Local Android use can work without internet; the hosted browser path uses Cloudflare signaling and TURN when direct media is blocked.
+The desktop app captures computer audio and streams it to approved devices. Android is the preferred client experience. A hosted web client lets any browser listen without an install. Local Android use can work without internet; the hosted browser path uses Cloudflare signaling and TURN when direct media is blocked.
 
 Keep the product simple: one desktop authority, approved local devices, no accounts, no manual IP entry. Hosted browser media may use encrypted Cloudflare TURN only when direct WebRTC cannot connect.
+
+**iOS is not a target.** Do not build, test, tune or plan for iPhone, iPad or Safari, and do not list them as open work. Phone work means Android: the native app and Chrome on Android. If the web client happens to work on an iPhone, that is a bonus, not a requirement.
 
 ## How To Work With Noel
 
@@ -97,7 +99,7 @@ Current preferred package direction:
 - React owns desktop, Android, and web fallback screens.
 - Android uses the Tauri Android WebView for UI, but native Rust and Android code owns receiver playback.
 - Android is the preferred client experience.
-- The web client is mainly for iOS/browser fallback and uses browser WebRTC/audio APIs.
+- The web client is for listening in a browser and uses browser WebRTC/audio APIs.
 - The desktop local signaling server serves the built web client at `/client`; production browser pairing uses the hosted Worker at `/client`.
 - Shared TypeScript types live in `frontend/shared/types`.
 - Shared Rust types live in `rust/src/domain`.
@@ -241,7 +243,7 @@ Browser fallback lives in `frontend/web/client/`. `App.tsx` owns the client flow
 
 The web client is served at `/client` by the desktop in local development and by the hosted Worker in production. It parses the compact hosted QR hash payload and fetches short-lived TURN credentials with the room join token.
 
-The web client is mainly for iOS and browser fallback. Do not make it the primary Android path.
+The web client is for listening in a browser. Do not make it the primary Android path.
 
 ### Shared Frontend
 
@@ -345,7 +347,7 @@ https://<eko-worker>/client#v=1&h=<lan-host>&p=<port>&r=<room-id>&t=<join-token>
 
 The Android app scanner must parse this QR directly and start the native receiver. It must not open the website from inside the app.
 
-The browser or iOS fallback opens the hosted URL and runs the web client. Android parses the same room payload directly and keeps its native receiver path.
+A browser opens the hosted URL and runs the web client. Android parses the same room payload directly and keeps its native receiver path.
 
 Scanning a QR code or finding a LAN host must not grant access by itself. The desktop user must approve every device before it can receive audio.
 
@@ -370,7 +372,7 @@ Android playback rules:
 
 ## Web Client Responsibilities
 
-The web client is a fallback, mainly for iOS and browsers. It must be served at `/client`, parse the hosted QR hash payload, ask the desktop for approval before playback, use browser WebRTC/audio APIs, fetch ephemeral TURN credentials from the Worker, and avoid LAN discovery or manual IP entry for v1. It must not replace Android native playback or use a full Rust/WASM receiver unless Noel explicitly chooses that later.
+The web client is for browsers. It must be served at `/client`, parse the hosted QR hash payload, ask the desktop for approval before playback, use browser WebRTC/audio APIs, fetch ephemeral TURN credentials from the Worker, and avoid LAN discovery or manual IP entry for v1. It must not replace Android native playback or use a full Rust/WASM receiver unless Noel explicitly chooses that later.
 
 ## Error Handling Rules
 
