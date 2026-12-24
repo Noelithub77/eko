@@ -21,6 +21,8 @@ mkdirSync(shots, { recursive: true });
 if (apk) adb("install", "-r", apk);
 adb("shell", "pm", "grant", APP, "android.permission.CAMERA");
 adb("logcat", "-c");
+// A slow emulator covers the screen with complaints about its own launcher.
+adb("shell", "settings", "put", "global", "hide_error_dialogs", "1");
 adb("shell", "am", "force-stop", APP);
 adb("shell", "am", "start", "-n", `${APP}/com.codialo.eko.MainActivity`);
 
@@ -74,14 +76,16 @@ try {
   await shot("3-listening");
 
   adb("shell", "input", "keyevent", "KEYCODE_SLEEP");
-  const before = await newestSample(inbox);
+  await newestSample(inbox);
   await delay(SCREEN_OFF_MS);
-  const after = await newestSample(inbox);
-  const packets = after.payload.sample.packetsReceived - before.payload.sample.packetsReceived;
+  const samples = inbox.takeSignals("profilerSample").map((message) => message.payload.sample);
+  // Each sample counts the packets since the one before.
+  const packets = samples.reduce((sum, sample) => sum + sample.packetsReceived, 0);
+  const lastHeard = Date.now() - samples.at(-1)?.createdAtMs;
   const seconds = SCREEN_OFF_MS / 1000;
-  console.log(`screen off for ${seconds} s: ${packets} packets, ${after.payload.sample.bufferMs} ms buffered`);
+  console.log(`screen off for ${seconds} s: ${packets} packets in ${samples.length} reports, ${samples.at(-1)?.bufferMs} ms buffered`);
   // Opus sends 50 packets a second. An emulator may lose some, a stopped app loses all.
-  if (packets < seconds * 25) throw new Error("The sound stopped with the screen off");
+  if (packets < seconds * 40 || !(lastHeard < 10_000)) throw new Error("The sound stopped with the screen off");
 
   adb("shell", "input", "keyevent", "KEYCODE_WAKEUP");
   adb("shell", "wm", "dismiss-keyguard");

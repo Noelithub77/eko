@@ -27,7 +27,9 @@ Eko **does not collect, store, or transmit any personal information**. This incl
 
 To ask your computer for permission, a phone or browser sends it two things: a
 random ID created when eko is installed, and a name such as the phone's model.
-The computer shows the name so you know what you are allowing.
+The computer shows the name so you know what you are allowing. While you listen,
+it also sends sound quality figures, such as the delay and lost packets, so the
+computer can show them. They are never stored.
 
 They go straight to your computer when both are on the same network. Otherwise
 they pass through the Eko Cloudflare Worker over an encrypted connection. The
