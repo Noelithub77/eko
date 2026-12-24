@@ -65,7 +65,8 @@ export const useDeviceProfileStore = create<DeviceProfileState>()(
 
 function defaultReceiverName(kind: ReceiverKind): string {
   if (kind === "android") {
-    return "Android phone";
+    // The web view reports the phone's model, as in "(Linux; Android 16; Pixel 9 Build/BP2A; wv)".
+    return /Android [^;)]*; ([^;)]+?)(?: Build\/|[;)])/.exec(navigator.userAgent)?.[1] ?? "Android phone";
   }
 
   const browser = browserName();

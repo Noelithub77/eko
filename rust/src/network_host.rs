@@ -36,6 +36,22 @@ pub fn pairing_host() -> Result<String, String> {
     Err("No reachable LAN IPv4 address found. Connect desktop and phone to the same Wi-Fi or Ethernet network.".to_string())
 }
 
+/// The name people gave this computer, so they can tell two of them apart on a phone.
+pub fn computer_name() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    let name = std::env::var("COMPUTERNAME").ok();
+    #[cfg(target_os = "macos")]
+    let name = std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8(output.stdout).ok());
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    let name: String = name?.trim().chars().take(40).collect();
+    (!name.is_empty()).then_some(name)
+}
+
 fn select_pairing_address(
     interfaces: impl IntoIterator<Item = (String, IpAddr)>,
 ) -> Option<(String, Ipv4Addr)> {

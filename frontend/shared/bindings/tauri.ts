@@ -87,6 +87,8 @@ export type Device = {
 export type DeviceConnectionState = "pending" | "connecting" | "connected" | "disconnected" | "failed" | "denied";
 
 export type DiscoveredHost = {
+	/**  Desktops before 0.7 do not share their name. */
+	name: string | null,
 	host: string,
 	port: number,
 };
@@ -134,7 +136,7 @@ export type MediaState = {
 	appName: string | null,
 };
 
-export type NativeReceiverEvent = { kind: "waiting"; message: string } | { kind: "connecting"; message: string } | { kind: "connected"; message: string } | { kind: "denied"; message: string } | { kind: "error"; message: string } | { kind: "closed"; message: string } | { kind: "playback"; isPlaying: boolean } | { kind: "waveform"; levels: (number | null)[] } | { kind: "quality"; sample: StreamProfilerSample };
+export type NativeReceiverEvent = { kind: "waiting"; message: string } | { kind: "connecting"; message: string } | { kind: "connected"; message: string } | { kind: "denied"; message: string } | { kind: "error"; message: string } | { kind: "closed"; message: string } | { kind: "playback"; isPlaying: boolean } | { kind: "waveform"; levels: (number | null)[] } | { kind: "delay"; latencyMs: number | null };
 
 export type QrPairingPayload = {
 	version: number,
@@ -159,9 +161,13 @@ export type SessionDescriptionMessage = {
 	sdp: string,
 };
 
-export type SignalClientMessage = { kind: "joinRequest"; request: JoinRequest } | { kind: "receiverReady"; deviceId: string } | { kind: "offer"; description: SessionDescriptionMessage } | { kind: "answer"; description: SessionDescriptionMessage } | { kind: "iceCandidate"; candidate: IceCandidateMessage } | { kind: "clockSyncRequest"; requestId: string; clientSentAtMs: number | null } | { kind: "updateReceiverName"; deviceId: string; name: string } | { kind: "profilerSample"; sample: StreamProfilerSample };
+export type SignalClientMessage = { kind: "joinRequest"; request: JoinRequest } | { kind: "receiverReady"; deviceId: string } | { kind: "offer"; description: SessionDescriptionMessage } | { kind: "answer"; description: SessionDescriptionMessage } | { kind: "iceCandidate"; candidate: IceCandidateMessage } | { kind: "clockSyncRequest"; requestId: string; clientSentAtMs: number | null } | { kind: "updateReceiverName"; deviceId: string; name: string } | { kind: "profilerSample"; sample: StreamProfilerSample; 
+/**  Asks for `ReceiverDelay`. Android 0.5 drops its audio on a message it does not know. */
+wantsDelay?: boolean | null };
 
-export type SignalServerMessage = { kind: "approvalWaiting"; deviceId: string; session: RoomSession } | { kind: "joinRejected"; reason: string } | { kind: "permissionChanged"; deviceId: string; state: DeviceConnectionState; session: RoomSession } | { kind: "webRtcReady"; deviceId: string } | { kind: "hostOffer"; description: SessionDescriptionMessage } | { kind: "hostIceCandidate"; candidate: IceCandidateMessage } | { kind: "audioReady"; deviceId: string } | { kind: "hostState"; session: RoomSession } | { kind: "clockSyncResponse"; requestId: string; clientSentAtMs: number | null; serverReceivedAtMs: number | null; serverSentAtMs: number | null } | { kind: "playbackSchedule"; playAtServerMs: number | null; jitterBufferTargetMs: number } | { kind: "signalAck"; message: string } | { kind: "error"; message: string };
+export type SignalServerMessage = { kind: "approvalWaiting"; deviceId: string; session: RoomSession } | { kind: "joinRejected"; reason: string } | { kind: "permissionChanged"; deviceId: string; state: DeviceConnectionState; session: RoomSession } | { kind: "webRtcReady"; deviceId: string } | { kind: "hostOffer"; description: SessionDescriptionMessage } | { kind: "hostIceCandidate"; candidate: IceCandidateMessage } | { kind: "audioReady"; deviceId: string } | { kind: "hostState"; session: RoomSession } | { kind: "clockSyncResponse"; requestId: string; clientSentAtMs: number | null; serverReceivedAtMs: number | null; serverSentAtMs: number | null } | { kind: "playbackSchedule"; playAtServerMs: number | null; jitterBufferTargetMs: number } | 
+/**  Only the desktop can time the network for a native receiver. */
+{ kind: "receiverDelay"; latencyMs: number | null } | { kind: "signalAck"; message: string } | { kind: "error"; message: string };
 
 export type SignalingProofStatus = {
 	transport: string,

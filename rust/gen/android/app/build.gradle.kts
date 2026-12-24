@@ -25,7 +25,8 @@ android {
     namespace = "com.codialo.eko"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "true"
-        applicationId = "com.codialo.eko"
+        // The public name on Google Play. The code keeps its own package, so desktop settings stay put.
+        applicationId = "com.allpyq.eko"
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

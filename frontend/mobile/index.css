@@ -3,6 +3,7 @@
 @import "shadcn/tailwind.css";
 @import "../shared/theme.css";
 
+@source "./**/*.{ts,tsx}";
 @source "../shared/**/*.{ts,tsx,html}";
 
 @layer base {
@@ -25,17 +26,27 @@
 
 }
 
-.mobile-shell {
-  display: flex;
-  height: 100dvh;
-  overflow: hidden;
-  padding-block-start: max(1rem, env(safe-area-inset-top));
-  padding-block-end: max(1rem, env(safe-area-inset-bottom));
+/* Coral from the top left and teal from the right, kept apart so they never mix to brown. */
+body {
+  background:
+    radial-gradient(112vw circle at 0% 6%, rgb(255 107 91 / 12%), transparent),
+    radial-gradient(118vw circle at 104% 62%, rgb(46 196 182 / 11%), transparent),
+    #0d0d0e;
 }
 
-.receiver-shell {
-  height: 100dvh;
-  overflow: hidden;
+.mobile-shell {
   padding-block-start: max(1rem, env(safe-area-inset-top));
-  padding-block-end: max(1rem, env(safe-area-inset-bottom));
+  padding-block-end: max(1.25rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .status-breathe {
+    animation: status-breathe 2.4s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes status-breathe {
+  to {
+    transform: scale(1.06);
+  }
 }

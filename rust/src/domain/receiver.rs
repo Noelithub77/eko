@@ -16,5 +16,5 @@ pub enum NativeReceiverEvent {
     Closed { message: String },
     Playback { is_playing: bool },
     Waveform { levels: Vec<f32> },
-    Quality { sample: super::StreamProfilerSample },
+    Delay { latency_ms: f64 },
 }

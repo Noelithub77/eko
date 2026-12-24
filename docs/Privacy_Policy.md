@@ -124,7 +124,7 @@ If this privacy policy changes, the updated date at the top of this document wil
 For questions about this privacy policy or the App's data practices:
 
 - **Developer:** Codialo
-- **App identifier:** com.codialo.eko
+- **App identifier:** com.allpyq.eko
 - **Project website:** https://github.com/Noelithub77/eko
 - **Issues & inquiries:** https://github.com/Noelithub77/eko/issues
 

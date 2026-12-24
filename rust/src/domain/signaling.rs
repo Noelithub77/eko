@@ -70,6 +70,9 @@ pub enum SignalClientMessage {
     },
     ProfilerSample {
         sample: StreamProfilerSample,
+        /// Asks for `ReceiverDelay`. Android 0.5 drops its audio on a message it does not know.
+        #[specta(optional)]
+        wants_delay: Option<bool>,
     },
 }
 
@@ -116,6 +119,10 @@ pub enum SignalServerMessage {
     PlaybackSchedule {
         play_at_server_ms: f64,
         jitter_buffer_target_ms: u16,
+    },
+    /// Only the desktop can time the network for a native receiver.
+    ReceiverDelay {
+        latency_ms: f64,
     },
     SignalAck {
         message: String,

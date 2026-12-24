@@ -243,8 +243,7 @@ async fn play_track(
             }
         }
         if let Some(sample) = profiler.next_sample(player.buffer_ms()) {
-            let _ = app.emit(EVENT_NAME, NativeReceiverEvent::Quality { sample: sample.clone() });
-            let _ = sender.send(SignalClientMessage::ProfilerSample { sample });
+            let _ = sender.send(SignalClientMessage::ProfilerSample { sample, wants_delay: Some(true) });
         }
     }
 }

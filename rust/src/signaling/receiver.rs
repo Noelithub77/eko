@@ -73,10 +73,11 @@ pub(super) async fn answer_message(
             );
             Ok(None)
         }
-        SignalClientMessage::ProfilerSample { sample } => {
+        SignalClientMessage::ProfilerSample { sample, wants_delay } => {
             let sample = crate::profiler::with_native_transport(sample, &context.media).await;
+            let delay = sample.latency_ms.filter(|_| wants_delay == Some(true));
             crate::profiler::record_receiver(sample, device_id, &context.session)?;
-            Ok(None)
+            Ok(delay.map(|latency_ms| SignalServerMessage::ReceiverDelay { latency_ms }))
         }
         // The desktop offers as soon as a device is allowed, so "ready" carries no news.
         SignalClientMessage::ReceiverReady { .. } => Ok(None),

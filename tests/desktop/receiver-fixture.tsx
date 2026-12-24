@@ -5,24 +5,20 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import QRCodeStyling from "qr-code-styling";
 import App from "../../frontend/mobile/App";
 import { QrPairingCard } from "../../frontend/desktop/features/pairing/QrPairingCard";
-import type { NativeReceiverEvent, StreamProfilerSample, QrPairingPayload } from "../../frontend/shared/bindings/tauri";
+import type { DiscoveredHost, NativeReceiverEvent, QrPairingPayload } from "../../frontend/shared/bindings/tauri";
 import "../../frontend/mobile/index.css";
 
 const calls: { command: string; payload: unknown }[] = [];
 let failControl = false;
-const sample: StreamProfilerSample = {
-  version: 2, source: "android", kind: "qualitySample", createdAtMs: Date.now(),
-  connectionId: "fixture", deviceId: "fixture", roomId: "fixture", sampleIndex: 1,
-  latencyMs: 65, roundTripMs: 80, jitterMs: 4, bufferMs: 25,
-  packetLossPercent: 0.5, packetsReceived: 100, packetsLost: 1,
-};
+const names = new URLSearchParams(location.search).get("hosts")?.split(",").filter(Boolean) ?? ["nomarchy"];
+const hosts: DiscoveredHost[] = names.map((name, index) => ({ name, host: "127.0.0.1", port: 13370 + index }));
 
 function send(event: NativeReceiverEvent) { return emit("native-receiver-event", event); }
 
 mockIPC(async (command, payload) => {
   calls.push({ command, payload });
   document.documentElement.dataset.calls = JSON.stringify(calls);
-  if (command === "find_nearby_hosts") return [{ host: "127.0.0.1", port: 13370 }];
+  if (command === "find_nearby_hosts") return hosts;
   if (command === "start_native_receiver") await send({ kind: "waiting", message: "Waiting for desktop approval." });
   if (command === "set_android_playback_paused") {
     if (failControl) { failControl = false; throw new Error("Fixture control failed"); }
@@ -34,14 +30,12 @@ mockIPC(async (command, payload) => {
 window.addEventListener("fixture-connect", () => {
   void send({ kind: "connected", message: "Native audio connected." });
   void send({ kind: "playback", isPlaying: true });
-  void send({ kind: "quality", sample });
+  void send({ kind: "delay", latencyMs: 48.4 });
   void send({ kind: "waveform", levels: Array.from({ length: 48 }, (_, i) => (i % 8) / 8) });
 });
 window.addEventListener("fixture-notification-pause", () => { void send({ kind: "playback", isPlaying: false }); });
 window.addEventListener("fixture-notification-play", () => { void send({ kind: "playback", isPlaying: true }); });
-window.addEventListener("fixture-missing-quality", () => { void send({ kind: "quality", sample: {
-  ...sample, latencyMs: null, roundTripMs: null, jitterMs: null, bufferMs: null, packetLossPercent: null,
-} }); });
+window.addEventListener("fixture-deny", () => { void send({ kind: "denied", message: "Desktop denied this device." }); });
 window.addEventListener("fixture-control-error", () => { failControl = true; });
 
 function QrFixture() {

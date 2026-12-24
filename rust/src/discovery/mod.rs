@@ -17,6 +17,8 @@ pub struct DiscoveryAdvertiser {
 #[derive(Clone, Debug, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredHost {
+    /// Desktops before 0.7 do not share their name.
+    pub name: Option<String>,
     pub host: String,
     pub port: u16,
 }
@@ -24,15 +26,20 @@ pub struct DiscoveredHost {
 impl DiscoveryAdvertiser {
     pub fn start(payload: &QrPairingPayload) -> Result<Self, String> {
         let daemon = ServiceDaemon::new().map_err(|error| error.to_string())?;
-        let instance_name = "eko-desktop";
-        let host_name = "eko.local.";
+        // Two desktops on one network must not announce the same names.
+        let instance_name = format!("eko-{}", payload.local.host.replace(['.', ':'], "-"));
+        let computer_name = crate::network_host::computer_name();
+        let mut properties = vec![("host", payload.local.host.as_str())];
+        if let Some(name) = &computer_name {
+            properties.push(("name", name.as_str()));
+        }
         let service = ServiceInfo::new(
             SERVICE_TYPE,
-            instance_name,
-            host_name,
+            &instance_name,
+            &format!("{instance_name}.local."),
             payload.local.host.as_str(),
             payload.local.port,
-            [("host", payload.local.host.as_str())].as_slice(),
+            properties.as_slice(),
         )
         .map_err(|error| error.to_string())?
         .enable_addr_auto();
@@ -86,6 +93,7 @@ fn host_from_service(info: &ResolvedService) -> Option<DiscoveredHost> {
         .or_else(|| info.get_addresses().iter().next().map(ToString::to_string))?;
 
     Some(DiscoveredHost {
+        name: info.get_property_val_str("name").map(ToString::to_string),
         host,
         port: info.get_port(),
     })

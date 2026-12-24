@@ -208,6 +208,10 @@ impl Receiver {
                 }
                 None
             }
+            SignalServerMessage::ReceiverDelay { latency_ms } => {
+                emit(&self.app, NativeReceiverEvent::Delay { latency_ms });
+                None
+            }
             SignalServerMessage::Error { message } if !self.is_live() => Some(End::Retry(message)),
             _ => None,
         }

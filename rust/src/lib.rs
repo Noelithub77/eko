@@ -302,8 +302,11 @@ fn get_audio_capture_status() -> audio::AudioProofStatus {
 
 #[tauri::command]
 #[specta::specta]
-fn find_nearby_hosts() -> Result<Vec<DiscoveredHost>, String> {
-    discovery::browse_hosts(1_500)
+async fn find_nearby_hosts() -> Result<Vec<DiscoveredHost>, String> {
+    // Browsing waits for answers, which would freeze the app on its main thread.
+    tauri::async_runtime::spawn_blocking(|| discovery::browse_hosts(1_500))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

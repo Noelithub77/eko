@@ -1,55 +1,65 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function connect(page: Page) {
+const fixture = `/@fs/${process.cwd()}/tests/desktop/receiver-fixture.html`;
+
+async function open(page: Page, hosts = "nomarchy") {
   await page.setViewportSize({ width: 393, height: 852 });
-  await page.goto(`/@fs/${process.cwd()}/tests/desktop/receiver-fixture.html`);
-  await page.getByRole("button", { name: "Find", exact: true }).click();
-  await page.getByRole("button", { name: "eko desktop", exact: true }).click();
-  await expect(page.getByText("Waiting for desktop approval", { exact: true })).toBeVisible();
-  await page.evaluate(() => window.dispatchEvent(new Event("fixture-connect")));
-  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await page.goto(`${fixture}?hosts=${encodeURIComponent(hosts)}`);
 }
 
-test("Android connected view has the shared waveform, all quality tiles and native controls", async ({ page }) => {
-  await connect(page);
-  await expect(page.getByRole("img", { name: "Live audio waveform" })).toBeVisible();
-  for (const label of ["Estimated delay", "Jitter", "Buffer", "Packet loss"]) {
-    await expect(page.getByText(label, { exact: true })).toBeVisible();
-  }
-  await expect(page.getByText(/65\s*ms/)).toBeVisible();
-  await expect(page.getByText("0.50", { exact: false })).toBeVisible();
-  await expect(page.getByRole("button", { name: /scan|nearby/i })).toHaveCount(0);
-  expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
-  const pixels = await page.getByRole("img", { name: "Live audio waveform" }).evaluate((element) => {
-    if (!(element instanceof HTMLCanvasElement)) return false;
-    const data = element.getContext("2d")?.getImageData(0, 0, element.width, element.height).data;
-    return data?.some((value, index) => index % 4 === 3 && value > 0) ?? false;
-  });
-  expect(pixels).toBe(true);
-  await page.getByRole("button", { name: "Pause", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
-  await expect(page.locator("html")).toHaveAttribute("data-calls", /"command":"set_android_playback_paused","payload":\{"paused":true\}/);
-  await expect(page.locator("html")).not.toHaveAttribute("data-calls", /"command":"stop_native_receiver"/);
-  await page.getByRole("button", { name: "Play", exact: true }).click();
-  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Find", exact: true })).toBeVisible();
+function fire(page: Page, name: string) {
+  return page.evaluate((event) => { window.dispatchEvent(new Event(event)); }, name);
+}
+
+async function listenTo(page: Page) {
+  await open(page);
+  await page.getByRole("button", { name: "nomarchy" }).click();
+  await expect(page.getByRole("heading", { name: "Press Allow" })).toBeVisible();
+  await fire(page, "fixture-connect");
+  await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
+}
+
+test("without a computer nearby only the scan shows", async ({ page }) => {
+  await open(page, ",");
+  await expect(page.getByText("Scan the code on your computer")).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-calls", /find_nearby_hosts/);
+  await expect(page.getByText("Nearby")).toHaveCount(0);
+});
+
+test("a side card comes forward before it can connect", async ({ page }) => {
+  await open(page, "nomarchy,Living room PC");
+  const second = page.getByRole("button", { name: "Living room PC" });
+  // A locator click would scroll the card forward first.
+  const edge = await second.boundingBox();
+  if (!edge) throw new Error("The side card is not on the page");
+  await page.mouse.click(edge.x + 8, edge.y + 60);
+  await expect(second).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("html")).not.toHaveAttribute("data-calls", /start_native_receiver/);
+  await second.click();
+  await expect(page.locator("html")).toHaveAttribute("data-calls", /"port":13371/);
+});
+
+test("pausing keeps the connection and follows the notification controls", async ({ page }) => {
+  await listenTo(page);
+  await expect(page.getByText("48 ms delay")).toBeVisible();
+  await page.getByRole("button", { name: "Pause" }).click();
+  await expect(page.getByText("Paused")).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-calls", /stop_native_receiver/);
+  await fire(page, "fixture-notification-play");
+  await expect(page.getByText("48 ms delay")).toBeVisible();
+  await fire(page, "fixture-control-error");
+  await page.getByRole("button", { name: "Pause" }).click();
+  await expect(page.getByText("Could not change playback. Try again.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pause" })).toBeEnabled();
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await expect(page.getByText("Scan the code on your computer")).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-calls", /stop_native_receiver/);
 });
 
-test("name edits use native signaling, notification controls stay synchronized and unknown stats stay unknown", async ({ page }) => {
-  await connect(page);
-  await page.getByRole("button", { name: "Edit receiver name" }).click();
-  await page.getByRole("textbox", { name: "Receiver name" }).fill("My phone");
-  await page.getByRole("textbox", { name: "Receiver name" }).press("Enter");
-  await expect(page.locator("html")).toHaveAttribute("data-calls", /"command":"rename_native_receiver","payload":\{"name":"My phone"\}/);
-  await page.evaluate(() => window.dispatchEvent(new Event("fixture-notification-pause")));
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
-  await page.evaluate(() => window.dispatchEvent(new Event("fixture-notification-play")));
-  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
-  await page.evaluate(() => window.dispatchEvent(new Event("fixture-missing-quality")));
-  await expect(page.getByText(/^--\s*(ms|%)$/)).toHaveCount(4);
-  await page.evaluate(() => window.dispatchEvent(new Event("fixture-control-error")));
-  await page.getByRole("button", { name: "Pause", exact: true }).click();
-  await expect(page.getByText("Could not change playback. Try again.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
+test("a denied phone can ask the same computer again", async ({ page }) => {
+  await listenTo(page);
+  await fire(page, "fixture-deny");
+  await expect(page.getByRole("heading", { name: "Not allowed" })).toBeVisible();
+  await page.getByRole("button", { name: "Ask again" }).click();
+  await expect(page.getByRole("heading", { name: "Press Allow" })).toBeVisible();
 });

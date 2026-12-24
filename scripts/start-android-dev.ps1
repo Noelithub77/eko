@@ -48,10 +48,10 @@ if ($adbCommand -and $adbDeviceLines.Count -gt 0) {
   & cmd.exe /d /c "`"$($adbCommand.Source)`" reverse --remove tcp:1423 >nul 2>nul"
   & $adbCommand.Source reverse tcp:1422 tcp:1422 | Out-Null
   & $adbCommand.Source reverse tcp:1423 tcp:1423 | Out-Null
-  $installedPackage = & $adbCommand.Source shell pm path com.codialo.eko
+  $installedPackage = & $adbCommand.Source shell pm path com.allpyq.eko
   if ($installedPackage) {
     Write-Host "Removing previously installed Android dev app to avoid stale devUrl."
-    & $adbCommand.Source uninstall com.codialo.eko | Out-Null
+    & $adbCommand.Source uninstall com.allpyq.eko | Out-Null
   }
 } elseif (-not $hostAddress) {
   throw "No LAN IPv4 address or ADB device found for Tauri Android dev. Connect this PC and phone to the same Wi-Fi, or connect the phone with USB debugging."
