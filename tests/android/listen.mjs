@@ -174,9 +174,18 @@ function showToCamera(rows) {
   canvas.width = rows[0].length * cell;
   canvas.height = rows.length * cell;
   const context = canvas.getContext("2d");
+  let frame = 0;
+  // A hand never holds still. The scanner can miss one exact picture forever.
   const draw = () => {
+    frame += 1;
+    context.resetTransform();
     context.fillStyle = "white";
     context.fillRect(0, 0, canvas.width, canvas.height);
+    const zoom = 0.94 + 0.04 * Math.sin(frame / 5);
+    context.translate(canvas.width / 2, canvas.height / 2);
+    context.rotate(0.03 * Math.sin(frame / 7));
+    context.scale(zoom, zoom);
+    context.translate(-canvas.width / 2, -canvas.height / 2);
     context.fillStyle = "black";
     for (const [y, row] of rows.entries()) {
       for (const [x, isDark] of row.entries()) {
