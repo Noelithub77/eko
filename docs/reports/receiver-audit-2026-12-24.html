@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eko receiver audit, 24 December 2026</title>
+<style>
+:root { color-scheme: light dark; --before: #f47230; --after: #257de0; --ink: var(--foreground, #1d1d1b); --soft: var(--muted-foreground, #63625d); --line: var(--border, #dddcd6); --surface: var(--background, #fcfcfb); }
+@media (prefers-color-scheme: dark) { :root { --before: #e76624; --after: #338ced; --ink: var(--foreground, #ecebe7); --soft: var(--muted-foreground, #aaa9a3); --line: var(--border, #383836); --surface: var(--background, #161615); } }
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--ink); font: 14px/1.55 var(--font-sans, system-ui, sans-serif); }
+h2 { font-size: 17px; line-height: 1.35; margin: 34px 0 2px; font-weight: 650; }
+h2:first-of-type { margin-top: 0; }
+p { margin: 2px 0 12px; color: var(--soft); max-width: 66ch; }
+.legend { display: flex; gap: 18px; margin: 0 0 6px; font-size: 13px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.chart { position: relative; }
+svg { display: block; width: 100%; overflow: visible; }
+svg text { fill: var(--soft); font-size: 12px; }
+svg text.name { fill: var(--ink); font-size: 13px; }
+.tip { position: absolute; pointer-events: none; display: none; background: var(--popover, var(--surface)); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 12px; white-space: nowrap; z-index: 2; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; vertical-align: top; padding: 9px 14px 9px 0; border-bottom: 1px solid var(--line); }
+th { font-size: 12px; font-weight: 500; color: var(--soft); }
+td:first-child { width: 31%; } td:nth-child(2) { width: 30%; color: var(--soft); }
+ul { margin: 6px 0 0; padding-left: 18px; } li { margin: 5px 0; }
+details { margin-top: 10px; } summary { cursor: pointer; color: var(--soft); font-size: 13px; }
+details table { max-width: 420px; font-variant-numeric: tabular-nums; } details td:first-child, details td:nth-child(2) { width: auto; color: inherit; }
+</style>
+</head>
+<body>
+<h2>The web receiver keeps playing with the screen off</h2>
+<p>Audio reaching the phone after its screen turns off. The new receiver ran on for 17.5 minutes without losing a packet.</p>
+<div class="legend"><span><i style="background:var(--before)"></i>Before</span><span><i style="background:var(--after)"></i>After</span></div>
+<div class="chart" id="screen"></div>
+
+<h2>Sound arrives about 9 ms sooner</h2>
+<p>Delay from the sender to the web receiver on one computer, 12 runs each. The line marks the average. Speakers and Bluetooth add their own delay on top.</p>
+<div class="chart" id="delay"></div>
+<details><summary>Show the numbers</summary><div class="scroll"><table id="numbers"><thead><tr><th>Run</th><th>Before</th><th>After</th></tr></thead><tbody></tbody></table></div></details>
+
+<h2>Web receiver</h2>
+<div class="scroll"><table><thead><tr><th>What happens</th><th>Before</th><th>After</th></tr></thead><tbody>
+<tr><td>Phone in deep sleep</td><td>Silent</td><td>Keeps playing</td></tr>
+<tr><td>Lock screen controls</td><td>None on Android</td><td>Play, pause and what is playing</td></tr>
+<tr><td>Link to the desktop drops</td><td>Audio stopped</td><td>Audio does not notice</td></tr>
+<tr><td>Audio connection dies</td><td>Stayed silent</td><td>Comes back by itself in about 10 s</td></tr>
+<tr><td>Phone call</td><td>Not measured</td><td>Pauses, then resumes</td></tr>
+<tr><td>Listening through the internet relay</td><td>Access ran out after 1 hour</td><td>12 hours</td></tr>
+<tr><td>Sound</td><td>Mono</td><td>Stereo</td></tr>
+</tbody></table></div>
+
+<h2>Android app</h2>
+<div class="scroll"><table><thead><tr><th>What happens</th><th>Before</th><th>After</th></tr></thead><tbody>
+<tr><td>Screen off</td><td>Android could stop or mute it</td><td>Keeps playing, also in deep sleep</td></tr>
+<tr><td>Back button</td><td>Closed the app and the audio</td><td>Keeps playing</td></tr>
+<tr><td>Phone call</td><td>Ignored</td><td>Pauses, then resumes</td></tr>
+<tr><td>Headphones or speaker change</td><td>Audio did not return</td><td>Audio moves to the new device</td></tr>
+<tr><td>Audio connection dies</td><td>Short retries, then gave up</td><td>Comes back in about 9 s, retries for 10 minutes</td></tr>
+</tbody></table></div>
+
+<h2>Desktop</h2>
+<div class="scroll"><table><thead><tr><th>Step</th><th>Before</th><th>After</th></tr></thead><tbody>
+<tr><td>Audio in each packet</td><td>20 ms</td><td>10 ms</td></tr>
+<tr><td>Connecting the audio</td><td>1.2 s</td><td>About 0.4 s</td></tr>
+<tr><td>Passing on an approval</td><td>Up to 0.4 s per step</td><td>At once</td></tr>
+</tbody></table></div>
+
+<h2>Security problem fixed</h2>
+<p>A phone you had not approved could drop its connection, join again and get the audio. A phone you had denied could get back in the same way. Both are now refused. Users stay exposed until a new desktop version is released.</p>
+
+<h2>Other faults fixed</h2>
+<ul>
+<li>Denying a connected phone did not stop its audio.</li>
+<li>Reconnecting over the home network never brought the audio back.</li>
+<li>The relay could close a stream one minute after the desktop had returned.</li>
+<li>The relay failed when a phone changed networks.</li>
+<li>Closed connections stayed in the desktop's memory.</li>
+<li>Now playing showed an endless length for live streams.</li>
+<li>The desktop could not measure the delay of an Android phone.</li>
+</ul>
+
+<h2>What got worse, and what is not proven</h2>
+<ul>
+<li>With 1% of packets lost, the web receiver patched 37 short gaps instead of 15 in a single run each. Smaller packets give less delay but more gaps on poor Wi-Fi.</li>
+<li>All phone tests ran on an Android 16 emulator. A real phone, an iPhone and Android 17 are untested.</li>
+<li>The Android "before" column comes from reading the old code. Only the Back button problem was seen happening, in a build without that fix.</li>
+<li>The headphone change was tested by restarting Android's audio service, not with real headphones.</li>
+<li>The app now announces itself in time for the Chrome extension, but the two were not tested together.</li>
+</ul>
+
+<script>
+const ns = "http://www.w3.org/2000/svg";
+const make = (parent, name, attributes, text) => { const e = document.createElementNS(ns, name); for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v); if (text !== undefined) e.textContent = text; parent.append(e); return e; };
+const board = (id, height) => { const host = document.getElementById(id); host.replaceChildren(); const width = host.clientWidth; const svg = make(host, "svg", { viewBox: `0 0 ${width} ${height}`, height, role: "img" }); const tip = document.createElement("div"); tip.className = "tip"; host.append(tip);
+  const show = (x, y, text) => { tip.textContent = text; tip.style.display = "block"; tip.style.left = `${Math.max(0, Math.min(x + 12, width - tip.offsetWidth))}px`; tip.style.top = `${Math.max(0, y - 34)}px`; };
+  return { svg, width, show, hide: () => { tip.style.display = "none"; } }; };
+
+const seconds = [-1, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35];
+const oldAudio = [100, 100, 100, 100, 43, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const newAudio = seconds.map(() => 100);
+function drawScreen() {
+  const { svg, width, show, hide } = board("screen", 210); svg.setAttribute("aria-label", "Before, audio falls to zero 9 seconds after the screen turns off. After, it stays at 100 percent.");
+  const left = 40, right = width - 10, top = 24, bottom = 178; const x = (s) => left + ((s + 1) / 36) * (right - left), y = (v) => bottom - (v / 100) * (bottom - top);
+  for (const v of [0, 50, 100]) { make(svg, "line", { x1: left, x2: right, y1: y(v), y2: y(v), stroke: "var(--line)" }); make(svg, "text", { x: left - 8, y: y(v) + 4, "text-anchor": "end" }, `${v}%`); }
+  for (const s of [0, 10, 20, 30]) make(svg, "text", { x: x(s), y: bottom + 20, "text-anchor": "middle" }, s ? `${s} s` : "Screen off");
+  const line = (values, color) => make(svg, "path", { d: values.map((v, i) => `${i ? "L" : "M"}${x(seconds[i])},${y(v)}`).join(""), fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round" });
+  line(oldAudio, "var(--before)"); line(newAudio, "var(--after)");
+  make(svg, "text", { x: right, y: y(100) - 8, "text-anchor": "end", class: "name" }, "After"); make(svg, "text", { x: right, y: y(0) - 8, "text-anchor": "end", class: "name" }, "Before");
+  const cross = make(svg, "line", { y1: top, y2: bottom, stroke: "var(--soft)", "stroke-width": 1, visibility: "hidden" });
+  const area = make(svg, "rect", { x: left, y: top - 10, width: right - left, height: bottom - top + 20, fill: "transparent" });
+  area.addEventListener("pointermove", (e) => { const px = e.clientX - svg.getBoundingClientRect().left; const i = seconds.reduce((best, s, j) => Math.abs(x(s) - px) < Math.abs(x(seconds[best]) - px) ? j : best, 0); cross.setAttribute("x1", x(seconds[i])); cross.setAttribute("x2", x(seconds[i])); cross.setAttribute("visibility", "visible"); show(x(seconds[i]), 90, `${seconds[i]} s: before ${oldAudio[i]}%, after ${newAudio[i]}%`); });
+  area.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hide(); });
+}
+
+const runs = { Before: [101, 108, 107, 106, 98, 105, 108, 102, 111, 108, 106, 108], After: [90, 91, 96, 97, 95, 99, 101, 98, 102, 101, 96, 99] };
+function drawDelay() {
+  const { svg, width, show, hide } = board("delay", 178); svg.setAttribute("aria-label", "Average delay fell from 106 to 97 milliseconds.");
+  const left = 58, right = width - 16, x = (v) => left + ((v - 85) / 30) * (right - left);
+  for (const v of [85, 90, 95, 100, 105, 110, 115]) { make(svg, "line", { x1: x(v), x2: x(v), y1: 14, y2: 144, stroke: "var(--line)" }); if (v % 10 === 0 || width > 500) make(svg, "text", { x: x(v), y: 164, "text-anchor": "middle" }, `${v} ms`); }
+  Object.entries(runs).forEach(([name, values], row) => { const base = 56 + row * 66, color = row ? "var(--after)" : "var(--before)", mean = values.reduce((a, b) => a + b) / values.length, seen = {};
+    make(svg, "text", { x: 0, y: base + 4, class: "name" }, name);
+    make(svg, "line", { x1: x(mean), x2: x(mean), y1: base - 25, y2: base + 19, stroke: "var(--ink)", "stroke-width": 2 });
+    make(svg, "text", { x: x(mean), y: base - 30, "text-anchor": "middle", class: "name" }, `${Math.round(mean)} ms`);
+    values.forEach((v, i) => { const n = seen[v] = (seen[v] ?? 0) + 1; const cy = base + 10 - (n - 1) * 10; const dot = make(svg, "circle", { cx: x(v), cy, r: 4.5, fill: color, stroke: "var(--surface)", "stroke-width": 1.5 }); const hit = make(svg, "circle", { cx: x(v), cy, r: 9, fill: "transparent" }); hit.addEventListener("pointerenter", () => { dot.setAttribute("r", 6); show(x(v), cy, `${name}, run ${i + 1}: ${v} ms`); }); hit.addEventListener("pointerleave", () => { dot.setAttribute("r", 4.5); hide(); }); });
+  });
+}
+document.querySelector("#numbers tbody").innerHTML = runs.Before.map((v, i) => `<tr><td>${i + 1}</td><td>${v} ms</td><td>${runs.After[i]} ms</td></tr>`).join("");
+const draw = () => { drawScreen(); drawDelay(); }; draw(); addEventListener("resize", draw);
+</script>
+</body>
+</html>
