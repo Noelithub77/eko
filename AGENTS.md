@@ -416,6 +416,8 @@ cd rust
 cargo check
 ```
 
+On Linux, prefer running Rust checks and tests in the cloud with `pnpm ops rust check` and `pnpm ops rust test --lib`; see [the cloud Rust guide](docs/cloud-rust.md).
+
 Use targeted checks instead:
 
 - Frontend-only change: `npm run test:types` and `npm run lint`.

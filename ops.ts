@@ -1,4 +1,5 @@
 // Operator entry for eko: `pnpm ops --help`.
+import { cloudRustOperator, cloudRustHelp } from "./scripts/cloud-rust.ts";
 import { localDeployOperator, localDeployHelp } from "./scripts/local-deploy.ts";
 import { verifyHostedReceiver } from "./scripts/hosted-receiver.ts";
 import { latencyOperator, latencyHelp } from "./scripts/latency/operator.ts";
@@ -18,6 +19,8 @@ const help = `pnpm ops <command> [--json]
            Run pnpm ops latency --help for options.
   platforms Start, inspect or clean up isolated platform build branches.
             Run pnpm ops platforms --help for options.
+  rust     Run Rust checks, tests and debug builds on a free Daytona Linux machine.
+           Run pnpm ops rust --help for options.
   extension:package Build and validate the unpacked Chrome extension and Web Store ZIP (local).
   extension:check Run extension type, security, publishing and browser checks (local).
   extension:assets Render store screenshots and promo images with sample session data (local).
@@ -165,9 +168,9 @@ const commands: Record<string, () => Promise<Result>> = {
   status,
 };
 
-const action = command === "local:deploy" ? () => localDeployOperator(flags) : command === "platforms" ? () => platformBuildOperator(flags) : command === "latency" ? () => latencyOperator(flags) : commands[command];
-if (command === "--help" || command === "help") console.log(`${help}\n\n${latencyHelp}\n\n${platformBuildHelp}\n\n${localDeployHelp}`);
-else if (!action || (!["latency", "platforms", "local:deploy"].includes(command) && flags.some((flag) => flag !== "--json"))) {
+const action = command === "local:deploy" ? () => localDeployOperator(flags) : command === "platforms" ? () => platformBuildOperator(flags) : command === "rust" ? () => cloudRustOperator(flags) : command === "latency" ? () => latencyOperator(flags) : commands[command];
+if (command === "--help" || command === "help") console.log(`${help}\n\n${latencyHelp}\n\n${platformBuildHelp}\n\n${cloudRustHelp}\n\n${localDeployHelp}`);
+else if (!action || (!["latency", "platforms", "rust", "local:deploy"].includes(command) && flags.some((flag) => flag !== "--json"))) {
   console.error(`Unknown command or flag.\n\n${help}`);
   process.exitCode = 1;
 } else {
@@ -176,7 +179,7 @@ else if (!action || (!["latency", "platforms", "local:deploy"].includes(command)
     if (result.success === false) process.exitCode = 1;
     console.log(JSON.stringify({ command, environment: ["build", "check", "local:deploy"].includes(command) ? "local" : "cloudflare-production", success: true, ...result }));
   } catch (error) {
-    console.log(JSON.stringify({ command, ...(command === "local:deploy" ? { environment: "local" } : command === "platforms" ? { environment: "github-actions" } : {}), success: false, error: error instanceof Error ? error.message : String(error) }));
+    console.log(JSON.stringify({ command, ...(command === "local:deploy" ? { environment: "local" } : command === "platforms" ? { environment: "github-actions" } : command === "rust" ? { environment: "daytona" } : {}), success: false, error: error instanceof Error ? error.message : String(error) }));
     process.exitCode = 1;
   }
 }
