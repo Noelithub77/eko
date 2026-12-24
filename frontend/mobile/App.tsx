@@ -9,6 +9,7 @@ import { NearbyHosts } from "./features/discovery/NearbyHosts";
 import { hostKey, useNearbyHosts } from "./features/discovery/use-nearby-hosts";
 import { ScanCircle } from "./features/pairing/ScanCircle";
 import { ListeningScreen } from "./features/playback/ListeningScreen";
+import { useAppUpdate } from "./features/updates/use-app-update";
 import { MobileLayout } from "./layouts/MobileLayout";
 
 function App() {
@@ -73,11 +74,21 @@ export default App;
 
 function ConnectScreen({ onConnect }: { onConnect: (desktop: Desktop) => Promise<void> }) {
   const hosts = useNearbyHosts();
+  const update = useAppUpdate();
   const isAlone = hosts.length === 0;
 
   return (
-    <div className="flex w-full flex-1 flex-col items-center justify-center gap-[7dvh]">
+    <div className="relative flex w-full flex-1 flex-col items-center justify-center gap-[7dvh]">
       <h1 className="sr-only">eko</h1>
+      {update.isWaiting ? (
+        <button
+          className="absolute top-2 h-11 animate-in rounded-full bg-foreground/10 px-5 text-[15px] font-bold fade-in"
+          onClick={update.install}
+          type="button"
+        >
+          Update eko
+        </button>
+      ) : null}
       <ScanCircle isCompact={!isAlone} onScanned={(payload) => void onConnect({ payload, method: "qr", name: nameOf(hosts, payload) })} />
       {isAlone ? null : (
         <NearbyHosts

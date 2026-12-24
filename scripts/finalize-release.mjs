@@ -18,10 +18,17 @@ export function releaseManifest({ version, repository, windows, linux, macos, ap
   if (macos) required.push(`eko_${version}_aarch64.dmg`);
   if (apk) required.push(`eko-${version}-android-aarch64.apk`);
   if (aab) required.push(`eko-${version}-android-aarch64.aab`);
+  // The Android app checks this download itself; Android then checks who signed it.
+  const androidUpdate = () => {
+    const file = `eko-${version}-android-aarch64.apk`;
+    const sha256 = /^sha256:([0-9a-f]{64})$/.exec(assets.find((asset) => asset.name === file)?.digest ?? "")?.[1];
+    if (!sha256) throw new Error(`Missing checksum for ${file}`);
+    return { url: `https://github.com/${repository}/releases/download/eko-v${version}/${file}`, sha256 };
+  };
   for (const file of required) {
     if (!assets.some((asset) => asset.name === file && asset.size > 0)) throw new Error(`Missing release asset: ${file}`);
   }
-  return { version, notes: "", pub_date: now.toISOString(), platforms };
+  return { version, notes: "", pub_date: now.toISOString(), platforms, ...(apk ? { android: androidUpdate() } : {}) };
 }
 
 export function releaseNotes({ body, macos, version, repository }) {
@@ -54,7 +61,7 @@ function main() {
   });
   const directory = mkdtempSync(join(tmpdir(), "eko-release-"));
   try {
-    if (Object.keys(manifest.platforms).length) {
+    if (Object.keys(manifest.platforms).length || manifest.android) {
       const path = join(directory, "latest.json");
       writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
       gh(["release", "upload", tag, path, "--clobber"]);

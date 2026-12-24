@@ -30,3 +30,14 @@ The phone's name is its model. Renaming has no place in the approved screens.
 **[chosen]** Publish from the personal account "Noel Georgi" with the tester list used for Bunkialo. Google asks that account for 12 testers over 14 days before production. The organization account "Colenva" is exempt but would show Colenva as the publisher.
 
 Android builds run on GitHub Actions, never on the laptop.
+
+## Updates
+
+**[chosen]** The APK from GitHub updates itself. The Google Play build carries neither the updater nor its permissions, because Play forbids both; `EKO_GOOGLE_PLAY=true` builds it.
+
+- `latest.json` names the APK and its SHA-256 under `android`. Android itself refuses an APK signed with another key.
+- Downloads happen on unmetered networks only.
+- Installing ends the app, so it waits until eko is off screen and no desktop is connected. Audio is never cut.
+- Android 12 and later install without a question once the user has allowed eko to install apps. Until then, and on older versions, the first screen shows "Update eko".
+
+The web receiver offers the APK to Android visitors.

@@ -11,7 +11,7 @@ const version = "0.5.0";
 const repository = "fixture/eko";
 const dmg = `eko_${version}_aarch64.dmg`;
 const desktopNames = [`eko_${version}_x64-setup.exe`, `eko_${version}_x64-setup.exe.sig`, `eko_${version}_amd64.AppImage`, `eko_${version}_amd64.AppImage.sig`];
-const assets = (names) => names.map((name, index) => ({ name, size: 1, id: index + 1 }));
+const assets = (names) => names.map((name, index) => ({ name, size: 1, id: index + 1, digest: `sha256:${"ab".repeat(32)}` }));
 const options = { version, repository, signature: (name) => name.includes("AppImage") ? "linux-signature" : "windows-signature" };
 
 test("release publication checks all selected assets and combines platform signatures", () => {
@@ -22,6 +22,8 @@ test("release publication checks all selected assets and combines platform signa
   assert.equal(manifest.platforms["linux-x86_64"].signature, "linux-signature");
   assert.deepEqual(Object.keys(manifest.platforms), ["windows-x86_64", "windows-x86_64-nsis", "linux-x86_64", "linux-x86_64-appimage"]);
   assert.throws(() => releaseManifest({ ...selected, assets: selected.assets.filter((asset) => !asset.name.endsWith(".aab")) }), /Missing release asset/);
+  assert.deepEqual(manifest.android, { url: `https://github.com/${repository}/releases/download/eko-v${version}/eko-${version}-android-aarch64.apk`, sha256: "ab".repeat(32) });
+  assert.throws(() => releaseManifest({ ...selected, assets: selected.assets.map((asset) => ({ ...asset, digest: null })) }), /Missing checksum/);
   assert.throws(() => releaseManifest({ ...selected, signature: () => "" }), /Empty updater signature/);
 });
 

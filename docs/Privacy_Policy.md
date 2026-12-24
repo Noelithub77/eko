@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated:** September 13, 2026
+**Last updated:** December 24, 2026
 
 ## Overview
 
@@ -92,6 +92,12 @@ not embedded in the QR code.
 ### Update Checks
 
 The App can optionally check for updates by making a request to `github.com/Noelithub77/eko/releases`. This is only performed when you explicitly click "Check for Updates" in the UI. The request reveals only standard HTTP information (your IP address, user agent) to GitHub's servers for the sole purpose of determining if a newer version is available.
+
+The Android app from GitHub makes the same request by itself every few hours while it is open, and downloads a newer version on Wi-Fi. The Android app from Google Play is updated by Google Play and makes no such request.
+
+### Camera
+
+The Android app uses the camera only to read the pairing code on your computer. Images are processed on the phone and are never stored or sent.
 
 ### Cookies
 

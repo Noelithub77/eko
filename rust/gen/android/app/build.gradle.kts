@@ -20,6 +20,9 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+// Google Play updates its own apps, and refuses those that carry an updater.
+val updatesItself = System.getenv("EKO_GOOGLE_PLAY") != "true"
+
 android {
     compileSdk = 36
     namespace = "com.codialo.eko"
@@ -44,6 +47,7 @@ android {
     }
     buildTypes {
         getByName("debug") {
+            buildConfigField("boolean", "SELF_UPDATE", "false")
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
@@ -54,6 +58,7 @@ android {
             }
         }
         getByName("release") {
+            buildConfigField("boolean", "SELF_UPDATE", "$updatesItself")
             isMinifyEnabled = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
@@ -72,6 +77,11 @@ android {
     sourceSets {
         getByName("main") {
             java.srcDir("../../../plugins/eko-media/android/src/main/java")
+        }
+        if (updatesItself) {
+            getByName("release") {
+                manifest.srcFile("src/selfUpdate/AndroidManifest.xml")
+            }
         }
     }
 }

@@ -7,6 +7,7 @@ mod crypto;
 mod discovery;
 mod domain;
 mod eko_media;
+mod eko_update;
 pub mod linux_wayland;
 mod media;
 mod mobile_receiver;
@@ -454,6 +455,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(eko_media::init())
+        .plugin(eko_update::init())
         .manage(AppState::default())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {

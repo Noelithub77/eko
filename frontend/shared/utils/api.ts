@@ -234,6 +234,16 @@ export function setAndroidPlaybackPaused(paused: boolean): Promise<void> {
   return commands.setAndroidPlaybackPaused(paused).then(() => undefined);
 }
 
+export function checkAndroidUpdate(): Promise<string | null> {
+  if (!isTauriRuntime()) return Promise.resolve(null);
+  return commands.checkAndroidUpdate();
+}
+
+export function installAndroidUpdate(): Promise<void> {
+  if (!isTauriRuntime()) return Promise.reject(new Error("App updates require Android."));
+  return commands.installAndroidUpdate().then(() => undefined);
+}
+
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }

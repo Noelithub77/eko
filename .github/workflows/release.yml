@@ -380,15 +380,14 @@ jobs:
             echo "storeFile=$KEYSTORE_PATH"
           } > rust/gen/android/keystore.properties
 
-      - name: Build selected Android packages together
+      - name: Build selected Android packages
         env:
           BUILD_APK: ${{ inputs.android_apk }}
           BUILD_AAB: ${{ inputs.android_aab }}
         run: |
-          packages=()
-          if [ "$BUILD_APK" = "true" ]; then packages+=(--apk); fi
-          if [ "$BUILD_AAB" = "true" ]; then packages+=(--aab); fi
-          pnpm tauri android build "${packages[@]}" --target aarch64 --ci
+          # Google Play refuses apps that update themselves, so only the APK carries the updater.
+          if [ "$BUILD_APK" = "true" ]; then pnpm tauri android build --apk --target aarch64 --ci; fi
+          if [ "$BUILD_AAB" = "true" ]; then EKO_GOOGLE_PLAY=true pnpm tauri android build --aab --target aarch64 --ci; fi
 
       - name: Collect Android packages
         env:

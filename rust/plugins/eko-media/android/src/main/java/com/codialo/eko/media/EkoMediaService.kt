@@ -50,7 +50,10 @@ class EkoMediaService : MediaSessionService() {
   companion object {
     private var activePlayer: EkoSessionPlayer? = null
     private var live = false
-    private var requested = false
+    @Volatile private var requested = false
+
+    /** True from picking a desktop until leaving it, also while paused or reconnecting. */
+    val isInUse: Boolean get() = requested
 
     fun setPaused(paused: Boolean): Boolean {
       val current = activePlayer ?: return false

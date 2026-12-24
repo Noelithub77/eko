@@ -24,6 +24,12 @@ export const commands = {
 	stopNativeReceiver: () => __TAURI_INVOKE<null>("stop_native_receiver"),
 	renameNativeReceiver: (name: string) => __TAURI_INVOKE<null>("rename_native_receiver", { name }),
 	setAndroidPlaybackPaused: (paused: boolean) => __TAURI_INVOKE<null>("set_android_playback_paused", { paused }),
+	/**
+	 *  Looks for a newer release and downloads it. Returns its version only when Android wants a tap;
+	 *  otherwise it installs by itself the next time eko is out of sight and silent.
+	 */
+	checkAndroidUpdate: () => __TAURI_INVOKE<string | null>("check_android_update"),
+	installAndroidUpdate: () => __TAURI_INVOKE<null>("install_android_update"),
 	mediaPlay: () => __TAURI_INVOKE<null>("media_play"),
 	mediaPause: () => __TAURI_INVOKE<null>("media_pause"),
 	mediaToggle: () => __TAURI_INVOKE<null>("media_toggle"),

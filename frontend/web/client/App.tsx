@@ -14,6 +14,7 @@ import { AudioWaveVisualizer } from "@shared/components/receiver/AudioWaveVisual
 import { ReceiverCard } from "@shared/components/receiver/ReceiverCard";
 import { ReceiverLayout } from "@shared/components/receiver/ReceiverLayout";
 import type { JoinRequest } from "@shared/types/device";
+import { InstallAppBanner } from "./features/install/InstallAppBanner";
 import { ConnectionQualityPanel } from "./features/playback/ConnectionQualityPanel";
 import type { ConnectionQuality } from "@shared/types/connection-quality";
 import { createLiveProfiler, type LiveProfiler } from "./features/playback/live-profiler";
@@ -164,6 +165,7 @@ function App() {
               </Button>
             ) : null}
         </ReceiverCard>
+        <InstallAppBanner />
       </ReceiverLayout>
       <Toaster position="top-center" closeButton expand={false} visibleToasts={3} />
     </>
