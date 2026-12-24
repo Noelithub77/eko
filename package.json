@@ -2,7 +2,7 @@
   "name": "eko",
   "private": true,
   "license": "AGPL-3.0-or-later",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev:extension": "cross-env PLATFORM=extension VITE_PORT=4140 vite --host 127.0.0.1",
