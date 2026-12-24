@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { _android as android, chromium } from "@playwright/test";
@@ -79,6 +79,7 @@ try {
   send({ kind: "receiverDelay", latencyMs: DELAY_MS });
   await page.getByText(`${DELAY_MS} ms`).waitFor();
   await shot("3-listening");
+  await recordBackground(shot);
 
   adb("shell", "input", "keyevent", "KEYCODE_SLEEP");
   await newestSample(inbox);
@@ -96,7 +97,7 @@ try {
   adb("shell", "wm", "dismiss-keyguard");
   await button("Pause").click();
   await page.getByText("Paused").waitFor();
-  await shot("4-paused");
+  await shot("5-paused");
   await button("Play").click();
   await button("Pause").waitFor();
   await button("Disconnect").click();
@@ -119,6 +120,28 @@ try {
 
 function adb(...args) {
   return execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+/** Google Play asks for a video of the sound going on behind other apps. */
+async function recordBackground(shot) {
+  const file = "/sdcard/background.mp4";
+  const recorder = spawn("adb", ["shell", "screenrecord", "--bit-rate", "6000000", file]);
+  const stopped = new Promise((resolve) => recorder.once("exit", resolve));
+  await delay(5_000);
+  adb("shell", "input", "keyevent", "KEYCODE_HOME");
+  await delay(4_000);
+  adb("shell", "cmd", "statusbar", "expand-notifications");
+  await delay(5_000);
+  await shot("4-notification");
+  adb("shell", "cmd", "statusbar", "collapse");
+  await delay(2_000);
+  adb("shell", "am", "start", "-n", ACTIVITY);
+  await waitForApp(true);
+  await delay(4_000);
+  adb("shell", "pkill", "-INT", "screenrecord");
+  await stopped;
+  await delay(1_000);
+  adb("pull", file, `${shots}/background.mp4`);
 }
 
 /** Google Play requires the policy link to leave the app for a real page. */
