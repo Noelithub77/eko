@@ -123,7 +123,7 @@ function drawDelay() {
     make(svg, "text", { x: 0, y: base + 4, class: "name" }, name);
     make(svg, "line", { x1: x(mean), x2: x(mean), y1: base - 25, y2: base + 19, stroke: "var(--ink)", "stroke-width": 2 });
     make(svg, "text", { x: x(mean), y: base - 30, "text-anchor": "middle", class: "name" }, `${Math.round(mean)} ms`);
-    values.forEach((v, i) => { const n = seen[v] = (seen[v] ?? 0) + 1; const cy = base + 10 - (n - 1) * 10; const dot = make(svg, "circle", { cx: x(v), cy, r: 4.5, fill: color, stroke: "var(--surface)", "stroke-width": 1.5 }); const hit = make(svg, "circle", { cx: x(v), cy, r: 9, fill: "transparent" }); hit.addEventListener("pointerenter", () => { dot.setAttribute("r", 6); show(x(v), cy, `${name}, run ${i + 1}: ${v} ms`); }); hit.addEventListener("pointerleave", () => { dot.setAttribute("r", 4.5); hide(); }); });
+    values.forEach((v, i) => { const n = (seen[v] ?? 0) + 1; seen[v] = n; const cy = base + 10 - (n - 1) * 10; const dot = make(svg, "circle", { cx: x(v), cy, r: 4.5, fill: color, stroke: "var(--surface)", "stroke-width": 1.5 }); const hit = make(svg, "circle", { cx: x(v), cy, r: 9, fill: "transparent" }); hit.addEventListener("pointerenter", () => { dot.setAttribute("r", 6); show(x(v), cy, `${name}, run ${i + 1}: ${v} ms`); }); hit.addEventListener("pointerleave", () => { dot.setAttribute("r", 4.5); hide(); }); });
   });
 }
 document.querySelector("#numbers tbody").innerHTML = runs.Before.map((v, i) => `<tr><td>${i + 1}</td><td>${v} ms</td><td>${runs.After[i]} ms</td></tr>`).join("");
