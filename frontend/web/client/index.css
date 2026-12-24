@@ -1,3 +1,33 @@
-@import "../../mobile/index.css";
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "../../shared/theme.css";
 
 @source "./**/*.{ts,tsx,html}";
+@source "../../shared/**/*.{ts,tsx,html}";
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  html {
+    overscroll-behavior: none;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    margin: 0;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+  }
+}
+
+.receiver-shell {
+  height: 100dvh;
+  overflow: hidden;
+  padding-block-start: max(1rem, env(safe-area-inset-top));
+  padding-block-end: max(1rem, env(safe-area-inset-bottom));
+}

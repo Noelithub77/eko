@@ -19,6 +19,7 @@ mockIPC(async (command, payload) => {
   calls.push({ command, payload });
   document.documentElement.dataset.calls = JSON.stringify(calls);
   if (command === "find_nearby_hosts") return hosts;
+  if (command === "check_android_update") return new URLSearchParams(location.search).get("update");
   if (command === "start_native_receiver") await send({ kind: "waiting", message: "Waiting for desktop approval." });
   if (command === "set_android_playback_paused") {
     if (failControl) { failControl = false; throw new Error("Fixture control failed"); }
