@@ -51,18 +51,8 @@ const pairingHash = new URLSearchParams({
 });
 const clientUrl = `${room.clientUrl}#${pairingHash.toString()}`;
 
-await page.goto(clientUrl, { waitUntil: "networkidle" });
-const askButton = page.getByRole("button", { name: "Ask Desktop" });
-await askButton.waitFor({ state: "visible" });
-await delay(1_000);
-if (diagnostics.some((entry) => entry === "websocket-sent:signal:joinRequest")) {
-  throw new Error("Deployed client asked the desktop before Ask Desktop was clicked");
-}
-if (!(await askButton.isEnabled())) {
-  throw new Error("Deployed client did not accept the compact pairing link");
-}
 const joinRequest = waitForBrowserJoin(host, diagnostics);
-await askButton.click();
+await page.goto(clientUrl, { waitUntil: "networkidle" });
 await delay(2_500);
 
 let joinMessage;
@@ -94,7 +84,7 @@ host.send(
     },
   }),
 );
-await page.getByText("Waiting for the user to accept").waitFor({ state: "visible" });
+await page.getByText("Press Allow on your computer").waitFor({ state: "visible" });
 
 host.send(JSON.stringify({ type: "closeRoom" }));
 host.close();

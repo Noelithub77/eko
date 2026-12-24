@@ -8,7 +8,7 @@ type AnchorEvents = {
 };
 
 export type BackgroundAnchor = {
-  /** Must first run inside a tap so mobile browsers allow it and the live stream after it. */
+  /** Mobile browsers refuse this until the page was tapped once, so call it again after a tap. */
   start: () => void;
   stop: () => void;
 };

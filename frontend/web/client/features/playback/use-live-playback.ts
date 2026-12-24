@@ -4,8 +4,8 @@ import { createBackgroundAnchor, type BackgroundAnchor } from "./background-anch
 export type LivePlayback = {
   audioRef: RefObject<HTMLAudioElement | null>;
   isPlaying: boolean;
-  /** Call inside the tap that starts listening. */
-  begin: () => void;
+  /** The browser wants a tap before it makes a sound. */
+  needsTap: boolean;
   attach: (stream: MediaStream) => void;
   play: () => void;
   pause: () => void;
@@ -25,6 +25,7 @@ export function useLivePlayback(onBlocked: (error: unknown) => void): LivePlayba
   const interruptedRef = useRef(false);
   const onBlockedRef = useRef(onBlocked);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [needsTap, setNeedsTap] = useState(false);
   useEffect(() => { onBlockedRef.current = onBlocked; }, [onBlocked]);
 
   const isAudible = useCallback(() => wantedRef.current && !interruptedRef.current, []);
@@ -40,11 +41,14 @@ export function useLivePlayback(onBlocked: (error: unknown) => void): LivePlayba
       setIsPlaying(isAudible());
       return;
     }
-    void audio.play().then(() => setIsPlaying(isAudible())).catch((error: unknown) => {
-      if (audio.srcObject === stream && isAudible()) {
-        setIsPlaying(false);
-        onBlockedRef.current(error);
-      }
+    void audio.play().then(() => {
+      setIsPlaying(isAudible());
+      setNeedsTap(false);
+    }).catch((error: unknown) => {
+      if (audio.srcObject !== stream || !isAudible()) return;
+      setIsPlaying(false);
+      if (error instanceof DOMException && error.name === "NotAllowedError") setNeedsTap(true);
+      else onBlockedRef.current(error);
     });
   }, [isAudible]);
 
@@ -84,6 +88,7 @@ export function useLivePlayback(onBlocked: (error: unknown) => void): LivePlayba
     pause();
     interruptedRef.current = false;
     streamRef.current = null;
+    setNeedsTap(false);
     if (!audioRef.current) return;
     audioRef.current.pause();
     audioRef.current.srcObject = null;
@@ -91,10 +96,17 @@ export function useLivePlayback(onBlocked: (error: unknown) => void): LivePlayba
 
   useEffect(() => () => anchorRef.current?.stop(), []);
 
+  // The first tap anywhere unlocks sound, even while the computer has not answered yet.
+  useEffect(() => {
+    const unlock = () => { if (isAudible()) play(); };
+    document.addEventListener("click", unlock, { once: true });
+    return () => document.removeEventListener("click", unlock);
+  }, [isAudible, play]);
+
   const onElementPlaying = useCallback(() => setIsPlaying(isAudible()), [isAudible]);
   const onElementStopped = useCallback(() => setIsPlaying(false), []);
 
-  return { audioRef, isPlaying, begin: play, attach, play, pause, resume, release, onElementPlaying, onElementStopped };
+  return { audioRef, isPlaying, needsTap, attach, play, pause, resume, release, onElementPlaying, onElementStopped };
 }
 
 /** Safari reports when an interruption ends. Elsewhere the anchor resuming is the signal. */

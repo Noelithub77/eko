@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import ekoLogoUrl from "../../../../../rust/icons/icon.png";
 
 type WebBackgroundPlaybackInput = {
-  /** True from the first tap until the user or the desktop ends the session, reconnects included. */
+  /** True from the first request until the user or the desktop ends the session, reconnects included. */
   isActive: boolean;
   isPlaying: boolean;
   onPlay: () => void;

@@ -32,7 +32,7 @@ try {
     t: hosted.joinToken,
   });
   await receiverPage.goto(`${hosted.clientUrl}#${pairingHash}`, { waitUntil: "networkidle" });
-  await receiverPage.getByRole("button", { name: "Ask Desktop" }).click();
+  await receiverPage.locator("body").click();
 
   const pendingDevice = await waitForDesktopDevice(desktopPage, (device) =>
     ["pending", "connecting"].includes(device.state),

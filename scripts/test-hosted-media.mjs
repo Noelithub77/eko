@@ -30,7 +30,7 @@ try {
     t: room.joinToken,
   });
   await receiverPage.goto(`${room.clientUrl}#${pairingHash}`, { waitUntil: "networkidle" });
-  await receiverPage.getByRole("button", { name: "Ask Desktop" }).click();
+  await receiverPage.locator("body").click();
 
   const join = await inbox.waitForSignal("joinRequest");
   const deviceId = join.deviceId;
@@ -39,7 +39,7 @@ try {
     deviceId,
     session: {},
   });
-  await receiverPage.getByText("Waiting for the user to accept").waitFor({ state: "visible" });
+  await receiverPage.getByText("Press Allow on your computer").waitFor({ state: "visible" });
   sendToReceiver(host, deviceId, {
     kind: "permissionChanged",
     deviceId,

@@ -36,11 +36,35 @@ async function listen(page: Page) {
   await exposeBackgroundLoop(page);
   const desktop = await startFakeDesktop(page);
   await openReceiver(page);
-  await page.getByRole("button", { name: "Ask desktop" }).click();
+  await page.locator("body").click();
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeEnabled({ timeout: 10_000 });
   await expect.poll(async () => (await audio(page)).time).toBeGreaterThan(0);
   return desktop;
 }
+
+test("a scan asks the desktop by itself, and one tap starts sound the browser held back", async ({ page }) => {
+  await exposeBackgroundLoop(page);
+  // Playwright's own commands count as taps in Chromium, so the test applies the phone's rule itself.
+  await page.addInitScript(() => {
+    let isTapped = false;
+    window.addEventListener("click", () => { isTapped = true; }, { capture: true });
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      if (isTapped) return play.call(this);
+      return Promise.reject(new DOMException("play() needs a tap", "NotAllowedError"));
+    };
+  });
+  const desktop = await startFakeDesktop(page);
+  await openReceiver(page);
+  const listenButton = page.getByRole("button", { name: "Tap to listen" });
+  await expect(listenButton).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Audio playback failed")).toHaveCount(0);
+  await listenButton.click();
+  await expect.poll(async () => (await audio(page)).audible).toBe(true);
+  expect(await loopIsPlaying(page)).toBe(true);
+  await expect(listenButton).toHaveCount(0);
+  expect(desktop.joins).toHaveLength(1);
+});
 
 test("losing signaling never interrupts the audio", async ({ page }) => {
   const desktop = await listen(page);
@@ -93,7 +117,6 @@ test("waking up replaces an attempt that stalled while the phone slept", async (
   const desktop = await startFakeDesktop(page);
   desktop.offers.withhold = true;
   await openReceiver(page);
-  await page.getByRole("button", { name: "Ask desktop" }).click();
   await expect.poll(() => desktop.joins.length).toBe(1);
   await page.waitForTimeout(3_500);
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeDisabled();
@@ -136,7 +159,7 @@ test("lock-screen controls stay registered while reconnecting", async ({ page })
   expect(states.lastIndexOf("none")).toBe(playingFrom);
   expect(actions).toEqual(["play", "pause", "stop"]);
   await tap("stop");
-  await expect(page.getByRole("button", { name: "Ask desktop" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Listen again" })).toBeVisible();
 });
 
 test("partial media APIs cannot break playback", async ({ page }) => {
@@ -163,7 +186,6 @@ test("a hidden page keeps asking until the desktop answers, then respects a reje
     });
   });
   await openReceiver(page);
-  await page.getByRole("button", { name: "Ask desktop" }).click();
   await page.evaluate(() => Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" }));
   for (let step = 0; step < 10 && attempts < 3; step += 1) await page.clock.runFor(1_000);
   await expect(page.getByText(/desktop rejected this receiver/)).toBeVisible();

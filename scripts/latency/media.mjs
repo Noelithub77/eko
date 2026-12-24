@@ -100,12 +100,12 @@ export async function mediaExperiment({ relayUrl, clientUrl, path, targetMs, sec
     await receiver.goto(`${clientUrl}#payload=${Buffer.from(JSON.stringify(payload)).toString("base64url")}`, { waitUntil: "networkidle" });
     mark("receiverPageLoaded", stage);
     stage = performance.now();
-    await receiver.getByRole("button", { name: "Ask Desktop" }).click();
+    await receiver.locator("body").click();
     const join = await wait(() => signals.find((message) => message.payload?.kind === "joinRequest"), "join request");
     mark("joinRequested", stage);
     const deviceId = join.deviceId;
     send(deviceId, { kind: "approvalWaiting", deviceId, session: {} });
-    await receiver.getByText("Waiting for the user to accept").waitFor();
+    await receiver.getByText("Press Allow on your computer").waitFor();
     const peersBeforeApproval = await receiver.evaluate(() => window.__ekoBenchPeers.every((peer) => peer.connectionState !== "connected"));
     if (!peersBeforeApproval) throw new Error("Media connected before desktop approval");
     mark("approvalWaitingVisible");

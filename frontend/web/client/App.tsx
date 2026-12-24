@@ -36,7 +36,7 @@ function App() {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const sessionRef = useRef<WebReceiverSession | null>(null);
   const playback = useLivePlayback(showPlaybackBlocked);
-  const { audioRef, isPlaying, begin, attach, play, pause, resume, release } = playback;
+  const { audioRef, isPlaying, needsTap, attach, play, pause, resume, release } = playback;
 
   useEffect(() => {
     if (payload) {
@@ -60,7 +60,7 @@ function App() {
   const connect = useCallback(() => {
     if (!payload || sessionRef.current) return;
     toast.dismiss();
-    begin();
+    play();
     setStatus("waiting");
     let hasShownRelayWarning = false;
     const session = startWebReceiver(payload, createJoinRequest(deviceId, finalReceiverName("web")), {
@@ -95,9 +95,17 @@ function App() {
         sendSample: session.sendProfilerSample,
       }),
     );
-  }, [attach, begin, deviceId, disconnect, finalReceiverName, payload]);
+  }, [attach, deviceId, disconnect, finalReceiverName, payload, play]);
 
-  useEffect(() => () => sessionRef.current?.close(), []);
+  // Opening the link is the request. The desktop still decides who may listen.
+  useEffect(() => {
+    const timer = window.setTimeout(connect);
+    return () => {
+      window.clearTimeout(timer);
+      sessionRef.current?.close();
+      sessionRef.current = null;
+    };
+  }, [connect]);
 
   const wake = useCallback(() => {
     sessionRef.current?.recover();
@@ -143,7 +151,6 @@ function App() {
               className="hidden"
               playsInline
               preload="auto"
-              autoPlay
               muted={false}
               onPlaying={playback.onElementPlaying}
               onPause={playback.onElementStopped}
@@ -157,13 +164,15 @@ function App() {
             {hasJoined && !isConnected ? (
               <div className="flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-muted/40 text-sm font-medium text-muted-foreground">
                 <Spinner className="size-4" />
-                <span>{status === "waiting" ? "Waiting for the user to accept" : "Reconnecting"}</span>
+                <span>{status === "waiting" ? "Press Allow on your computer" : "Reconnecting"}</span>
               </div>
-            ) : !isConnected ? (
-              <Button className="h-11" disabled={!payload} onClick={connect}>
-                Ask desktop
-              </Button>
-            ) : null}
+            ) : isConnected ? (
+              needsTap ? <Button className="h-11" onClick={listen}>Tap to listen</Button> : null
+            ) : payload ? (
+              <Button className="h-11" onClick={connect}>Listen again</Button>
+            ) : (
+              <p className="text-center text-sm text-muted-foreground">Scan the code on your computer</p>
+            )}
         </ReceiverCard>
         <InstallAppBanner />
       </ReceiverLayout>

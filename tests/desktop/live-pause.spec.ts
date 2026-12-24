@@ -17,7 +17,7 @@ const playback = (page: Page) => page.evaluate(() => {
 test("web pause keeps consuming live audio and resumes without a backlog", async ({ page }) => {
   const desktop = await startFakeDesktop(page);
   await openReceiver(page);
-  await page.getByRole("button", { name: "Ask desktop" }).click();
+  await page.locator("body").click();
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeEnabled({ timeout: 10_000 });
   await expect.poll(async () => (await playback(page)).time).toBeGreaterThan(0);
 
