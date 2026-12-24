@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -59,7 +59,7 @@ jobs:
   publish:
     needs: build
     if: github.event_name == 'workflow_dispatch' && inputs.action != 'build' && github.repository == 'Noelithub77/eko' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
