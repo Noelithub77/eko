@@ -94,7 +94,7 @@ For browser lifecycle behavior, current primary-source research and physical acc
 8. Inspect CPU stalls, allocations, resampling and callback locks. Measure encoding before reducing quality. Native playback callbacks should avoid waiting on a mutex; request the stream rate that matches decoded PCM. A lock-free ring buffer could further improve real-time behavior, but requires a separate package/implementation choice and device proof.
 9. Test built-in or wired output separately from Bluetooth. Hardware output delay is outside these stats. Optimizing the network cannot remove an earbud's own buffering.
 10. For exact movie synchronization, measure physical screen-to-speaker delay. Delaying video in the player can compensate for residual audio lag when supported; it is a separate product choice, not a hidden relay fix.
-11. **[chosen]** Let browsers ask again for lost packets. `frontend/shared/utils/lossy-network.ts` switches it on from the receiver for every host, and `rust/src/webrtc_core/repair.rs` keeps the packets and answers the round-trip probe. The browser only asks when the replacement can still arrive in time, so it repairs home Wi-Fi and a nearby relay but not a round trip of 60 ms or more.
+11. **[chosen]** Let browsers ask again for lost packets. `frontend/shared/utils/lossy-network.ts` switches it on from the receiver for every host, and `rust/src/webrtc_core/repair.rs` keeps the packets and answers the round-trip probe. The browser only asks when the replacement can still arrive in time, so it repairs home Wi-Fi and a nearby relay but only part of what a longer round trip loses.
 12. **[chosen]** Let the host start the encryption handshake. webrtc-rs sends the last handshake message once; if it is lost, both sides wait forever. With the roles swapped the browser sends it, and repeats it.
 
 ### Measured on emulated bad links, 24 December 2026
@@ -103,14 +103,16 @@ Real receiver code against the real Rust and extension senders on one shared lin
 
 | Link | Host | Gaps before | Gaps after | Buffer before | Buffer after |
 | --- | --- | --- | --- | --- | --- |
-| Clean, 6 ms round trip (3 runs each) | extension | 0 to 2 | 0 | 51 ms | 51 ms |
+| Clean, 6 ms round trip (5 runs each) | extension | 0 to 2 | 0 | 50 ms | 52 ms |
 | Clean, 6 ms round trip (3 runs each) | desktop | 0 | 0 to 2 | 39 ms | 40 ms |
 | Bursts of loss, 6 ms round trip | extension | 95 | 2 | 29 ms | 58 ms |
 | Bursts of loss, 6 ms round trip | desktop | 101 | 0 | 28 ms | 54 ms |
 | 1% loss, 40 ms round trip | extension | 68 | 2 | 31 ms | 65 ms |
 | 1% loss, 40 ms round trip | desktop | 66 | 4 | 27 ms | 63 ms |
+| Real Cloudflare relay, about 75 ms round trip (3 runs each) | extension | 17 | 6 | 332 ms | 355 ms |
+| Real Cloudflare relay, about 75 ms round trip (3 runs each) | desktop | 15 | 7 | 143 ms | 144 ms |
 
-The browser makes its buffer longer while it repairs, so a lossy link plays without gaps but about 25 to 35 ms later. A clean link pays nothing. Resends added 3% to 12% more data; sending everything twice (RED) repaired as well and added 98%.
+The browser makes its buffer longer while it repairs, so a lossy link plays without gaps but about 25 to 35 ms later. On a clean link the difference stays within the spread between runs. The relay rows ran six streams at once on a busy computer, so compare their two sides, not their absolute buffers. Resends added 3% to 12% more data; sending everything twice (RED) repaired as well and added 98%.
 
 At 15% loss the old handshake hung in 3 of 18 attempts and the new one in 0 of 54. Firefox accepts both changes but never asks for resends. An iPhone has not been tested; WebKit on Linux repairs like Chrome does.
 

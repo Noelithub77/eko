@@ -10,9 +10,10 @@ test("preflight only reads the selected eko listing", async () => {
   const calls = [];
   const result = await publishExtension({ ...options, mode: "preflight" }, async (url, init) => {
     calls.push({ url, method: init.method });
-    return Response.json({ itemId: options.extensionId });
+    return Response.json({ itemId: options.extensionId, submittedItemRevisionStatus: { state: "PENDING_REVIEW" } });
   });
   assert.equal(result.verified, true);
+  assert.equal(result.submittedState, "PENDING_REVIEW");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, undefined);
 });

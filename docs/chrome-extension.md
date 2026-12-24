@@ -142,7 +142,8 @@ gh workflow run publish-webstore.yml --repo Noelithub77/eko --ref main -f action
 Modes:
 
 - `build` (default): checks, bundles and uploads the ZIP artifact.
-- `preflight`: also authenticates and reads eko’s listing; no upload or submission.
+- `preflight`: also authenticates and reads eko’s listing and review state; no
+  upload or submission.
 - `publish`: uploads that run’s ZIP, waits for upload processing, submits it for
   review and reads back submission/publication status. Submission is not approval
   or proof that the extension is publicly available.

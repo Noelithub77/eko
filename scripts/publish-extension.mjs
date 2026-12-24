@@ -4,6 +4,11 @@ import { setTimeout as delay } from "node:timers/promises";
 
 function field(value, key) { return value && typeof value === "object" ? value[key] : undefined; }
 
+function reviewState(status) {
+  return { submittedState: field(field(status, "submittedItemRevisionStatus"), "state"),
+    publishedState: field(field(status, "publishedItemRevisionStatus"), "state") };
+}
+
 export async function publishExtension({ mode, token, publisherId, extensionId, archive = "dist/eko-extension.zip" }, request = fetch, wait = delay) {
   if (!["preflight", "publish"].includes(mode)) throw new Error("Mode must be preflight or publish.");
   if (!token || !publisherId || !/^[a-p]{32}$/u.test(extensionId ?? "")) {
@@ -22,7 +27,7 @@ export async function publishExtension({ mode, token, publisherId, extensionId, 
   }
   const before = await call(`${base}:fetchStatus`);
   if (field(before, "itemId") !== extensionId) throw new Error("The Web Store returned an unexpected item.");
-  if (mode === "preflight") return { mode, item, verified: true };
+  if (mode === "preflight") return { mode, item, verified: true, ...reviewState(before) };
   const zip = await readFile(archive);
   let uploaded = await call(`https://chromewebstore.googleapis.com/upload/v2/${item}:upload?uploadType=media`, {
     method: "POST", headers: { "Content-Type": "application/zip" }, body: zip,
@@ -38,9 +43,7 @@ export async function publishExtension({ mode, token, publisherId, extensionId, 
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ publishType: "DEFAULT_PUBLISH", blockOnWarnings: true }),
   });
   const status = await call(`${base}:fetchStatus`);
-  return { mode, item, uploadState, submissionState: field(submission, "state"),
-    submittedState: field(field(status, "submittedItemRevisionStatus"), "state"),
-    publishedState: field(field(status, "publishedItemRevisionStatus"), "state") };
+  return { mode, item, uploadState, submissionState: field(submission, "state"), ...reviewState(status) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

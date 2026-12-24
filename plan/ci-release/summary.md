@@ -33,3 +33,9 @@ Release preparation keeps the new version as a draft until every selected target
 **[chosen]** Share one guarded cleanup implementation between `pnpm ops platforms cleanup --ref build/NAME [--dry-run] --json` and a default-branch `workflow_run` listener for successful `Platform builds`/`Release` completion. Keep failed/running refs for diagnosis, reject protected or moved refs, page all branch workflows, delete only with an explicit SHA lease, and read back absence. This avoids duplicating safety logic; it needs Git deletion credentials as well as Actions read access. The REST delete endpoint has no expected-SHA parameter.
 
 Automatic cleanup uses default-branch code and the event file, with no triggering-branch checkout, artifact download or build cache restore. Tags, releases, artifacts and caches remain untouched. Use the manual command to remove older completed snapshot branches. See `docs/platform-builds.md` for outcomes, pagination bounds and the workflow-dispatch race between the last read and deletion.
+
+## v0.6.0, 24 December 2026
+
+**[chosen]** Noel asked to publish everything: signed desktop and Android builds, the web receiver, the relay and the Chrome extension. The release came from `main` at `2a6673e` with `bump_minor=false`, so the tag matches the tested source. The extension uses the same version number and waits for Google's review; the store serves 0.5.0 until then.
+
+The resend and connection fixes in `docs/latency.md` came after the tag. The web receiver has them live. The desktop, the Android app and the extension's own "Listen to a host" page get them with the next version.
